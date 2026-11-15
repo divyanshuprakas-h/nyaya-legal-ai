@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+server/nyaya.db
+server/nyaya.db-wal
+server/nyaya.db-shm
+*.db
+*.db-wal
+*.db-shm
+uploads/
+.DS_Store
+npm-debug.log*
