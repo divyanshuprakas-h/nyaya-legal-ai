@@ -1,4 +1,4 @@
-# Lexi — Interactive Legal AI Voice Counsel & Document Analyzer
+# NYAYA — Interactive Legal AI Voice Counsel & Document Analyzer
 
 An interactive voice and text Legal AI platform designed like ChatGPT's talking model, specialized for legal consultation, contract clause examination, dispute resolution, and document analysis.
 
@@ -31,7 +31,7 @@ An interactive voice and text Legal AI platform designed like ChatGPT's talking 
 
 5. **AI Engine Flexibility**
    - **Built-in Local Legal Reasoning Engine**: Runs out of the box with zero setup or API keys needed.
-   - **Google Gemini API**: Supports `gemini-1.5-flash` for deep reasoning.
+   - **Google Gemini API**: Supports `gemini-2.5-flash` for deep reasoning.
    - **OpenAI API**: Supports `gpt-4o-mini` / `gpt-4o`.
    - Keys can be entered directly in the UI Settings modal without restarting.
 
@@ -53,6 +53,6 @@ npm run dev
 ---
 
 ## 📂 Sample Documents Included
-Sample legal documents are available in the [`sample_docs/`](file:///Users/divyanshuprakash/Legal%20AI%20and%20Lawyer/sample_docs) folder:
+Sample legal documents are available in the [`sample_docs/`](sample_docs/) folder:
 - `sample_nda.txt`: Non-disclosure agreement containing aggressive non-compete and unilateral indemnity clauses.
 - `residential_lease.txt`: Residential lease with harsh 48-hour default lockouts and unannounced entry provisions.
