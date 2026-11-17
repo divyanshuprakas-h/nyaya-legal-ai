@@ -217,7 +217,7 @@ export const LegalInfoModal: React.FC<LegalInfoModalProps> = ({
               </div>
               <h3 className="text-white font-semibold">Planned Production Escrow &amp; Fee Structure</h3>
               <ul className="list-disc pl-5 space-y-1.5 text-white/75">
-                <li><strong>Fee Breakdown:</strong> Total client proposal fee includes an illustrative <strong>10% platform facilitation fee</strong> and <strong>90% provider payout</strong> (disclosed line-by-line before confirmation).</li>
+                <li><strong>Fee Breakdown (BCI Rule 36 Compliant):</strong> 100% of the quoted professional fee is allocated directly to the counsel without commission cuts. The platform charges a flat <strong>₹99 technology and escrow facilitation fee</strong> disclosed line-by-line before confirmation.</li>
                 <li><strong>Hold &amp; Release Rules:</strong> Funds recorded as held are released only when the client clicks <em>Mark Complete &amp; Release Escrow</em> after reviewing the consultation or research memo.</li>
                 <li><strong>Disputes &amp; Refunds:</strong> If a provider misses the stated turnaround deadline or fails to deliver agreed scope, a matter can be flagged for Admin dispute review (simulated in Admin Console with mandatory written audit log).</li>
                 <li><strong>Consultation Video Room:</strong> Note that the room currently uses local browser camera preview plus persistent SQLite room chat rather than live multi-party encrypted WebRTC server relaying.</li>

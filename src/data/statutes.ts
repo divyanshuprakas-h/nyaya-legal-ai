@@ -24,7 +24,8 @@ export const ADVOCATE_SCOPES = [
   'RERA / Consumer / Civil Plaint Drafting & Representation Advisory',
 ] as const;
 
-export const PLATFORM_FEE_RATE = 0.1;
+export const PLATFORM_FLAT_FEE_INR = 99;
+export const PLATFORM_FEE_RATE = 0; // Deprecated: BCI Rule 36 prohibits percentage commissions
 
 export function maskPiiText(text: string): string {
   if (!text) return '';
