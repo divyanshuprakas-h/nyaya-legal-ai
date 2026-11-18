@@ -29,8 +29,8 @@ export const PLATFORM_FEE_RATE = 0.1;
 export function maskPiiText(text: string): string {
   if (!text) return '';
   return text
-    // Mask 12-digit Aadhaar-like numbers
-    .replace(/\b\d{4}\s?\d{4}\s?\d{4}\b/g, '[REDACTED-ID]')
+    // Mask 12-digit Aadhaar-like numbers (spaced or hyphenated)
+    .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '[REDACTED-ID]')
     // Mask Indian phone numbers (+91 or 10 digits starting 6-9)
     .replace(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g, '[REDACTED-PHONE]')
     // Mask email addresses
