@@ -2318,13 +2318,14 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), async (r
   try {
     const quoteId = req.params.id;
 
-    const acceptTx = () => db.withTransaction(async () => {
-      const quote = await db.queryOne('SELECT * FROM quotations WHERE id = ?', [quoteId]);
+    const result = await db.withTransaction(async (tx) => {
+      const runner = tx || db;
+      const quote = await runner.queryOne('SELECT * FROM quotations WHERE id = ?', [quoteId]);
       if (!quote) {
         throw { status: 404, code: 'NOT_FOUND', message: 'Proposal not found.' };
       }
 
-      const targetCase = await db.queryOne('SELECT * FROM cases WHERE id = ?', [quote.case_id]);
+      const targetCase = await runner.queryOne('SELECT * FROM cases WHERE id = ?', [quote.case_id]);
       if (!targetCase || targetCase.client_id !== req.user.id) {
         throw { status: 403, code: 'FORBIDDEN', message: 'You do not own this case.' };
       }
@@ -2333,9 +2334,9 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), async (r
         throw { status: 409, code: 'CASE_ALREADY_ASSIGNED', message: 'Case already assigned.' };
       }
 
-      await db.execute("UPDATE quotations SET status = 'ACCEPTED' WHERE id = ?", [quoteId]);
-      await db.execute("UPDATE quotations SET status = 'REJECTED' WHERE case_id = ? AND id != ?", [targetCase.id, quoteId]);
-      await db.execute("UPDATE cases SET status = 'COUNSEL_ASSIGNED', accepted_quote_id = ? WHERE id = ?", [quoteId, targetCase.id]);
+      await runner.execute("UPDATE quotations SET status = 'ACCEPTED' WHERE id = ?", [quoteId]);
+      await runner.execute("UPDATE quotations SET status = 'REJECTED' WHERE case_id = ? AND id != ?", [targetCase.id, quoteId]);
+      await runner.execute("UPDATE cases SET status = 'COUNSEL_ASSIGNED', accepted_quote_id = ? WHERE id = ?", [quoteId, targetCase.id]);
 
       const platformFee = Math.round(quote.proposed_fee * 0.1);
       const counselPayout = quote.proposed_fee - platformFee;
@@ -2343,7 +2344,7 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), async (r
 
       if (ENABLE_DEMO_PAYMENTS) {
         escrowId = generateId('esc');
-        await db.execute(`
+        await runner.execute(`
           INSERT INTO escrow_transactions (id, case_id, quotation_id, client_id, counsel_id, amount, platform_fee, counsel_payout, status, is_demo, note)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'HELD_IN_ESCROW', 1, 'Demo Escrow Simulation — no real payment card/UPI processed')
         `, [escrowId, targetCase.id, quoteId, req.user.id, quote.counsel_id, quote.proposed_fee, platformFee, counselPayout]);
@@ -2367,8 +2368,8 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), async (r
       return { escrowId, caseId: targetCase.id };
     });
 
-    const result = acceptTx();
     const updatedCase = await db.queryOne('SELECT * FROM cases WHERE id = ?', [result.caseId]);
+    const hydratedCases = await hydrateCases([updatedCase], req.user);
 
     return res.json({
       success: true,
@@ -2377,7 +2378,7 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), async (r
         : 'Proposal selected. Consultation room unlocked (online payments disabled in this environment).',
       escrowId: result.escrowId,
       paymentsEnabled: ENABLE_DEMO_PAYMENTS,
-      case: await hydrateCases([updatedCase], req.user)[0],
+      case: hydratedCases[0],
     });
   } catch (err) {
     if (err.status) {
