@@ -1,0 +1,6 @@
+NON-DISCLOSURE AND NON-COMPETE AGREEMENT
+This Agreement is entered into between Acme Corp ("Company") and Jane Doe ("Recipient").
+1. Confidential Information: All technical, financial, and strategic data disclosed shall remain confidential for a period of 5 years.
+2. Non-Compete: Recipient agrees that for 24 months following termination of association, Recipient shall not engage in any competing enterprise within North America.
+3. Indemnification: Recipient agrees to defend, indemnify, and hold harmless Company from any and all damages, claims, or attorney fees arising from any breach.
+4. Governing Law and Arbitration: Any dispute shall be settled by binding arbitration in Delaware.
