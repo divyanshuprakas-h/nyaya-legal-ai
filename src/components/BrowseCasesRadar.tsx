@@ -1,0 +1,607 @@
+import React, { useState, useEffect } from 'react';
+import {
+  Search,
+  MapPin,
+  FileText,
+  Send,
+  ShieldCheck,
+  Video,
+  Check,
+  AlertCircle,
+  GraduationCap,
+  Scale,
+  Calendar,
+  List,
+  Eye,
+} from 'lucide-react';
+import { LegalCase, UserRole } from '../types';
+import { NYAYA_THEME } from './NyayaTheme';
+import {
+  ADVOCATE_SCOPES,
+  CASE_DOMAINS,
+  STUDENT_ALLOWED_SCOPES,
+} from '../data/statutes';
+
+interface BrowseCasesRadarProps {
+  cases: LegalCase[];
+  onSubmitBid: (
+    caseId: string,
+    quote: {
+      proposedFee: number;
+      turnaroundDays: number;
+      scopeOfWork: string;
+      exclusions: string;
+      coverNote: string;
+    }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onJoinVideoRoom: (caseItem: LegalCase) => void;
+  userRole: UserRole;
+  currentUserId?: string;
+  kycStatus: 'PENDING' | 'VERIFIED' | 'REJECTED';
+}
+
+export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
+  cases,
+  onSubmitBid,
+  onJoinVideoRoom,
+  userRole,
+  currentUserId,
+  kycStatus,
+}) => {
+  const isStudent = userRole === 'STUDENT_INTERN';
+
+  const [selectedCaseId, setSelectedCaseId] = useState<string | null>(cases[0]?.id || null);
+  const [mobilePane, setMobilePane] = useState<'list' | 'detail'>('list');
+  const [searchFilter, setSearchFilter] = useState('');
+  const [selectedDomain, setSelectedDomain] = useState('ALL');
+
+  const [proposedFee, setProposedFee] = useState<number>(isStudent ? 499 : 2500);
+  const [turnaroundDays, setTurnaroundDays] = useState<number>(isStudent ? 1 : 2);
+  const [scopeOfWork, setScopeOfWork] = useState<string>(
+    isStudent ? STUDENT_ALLOWED_SCOPES[0] : ADVOCATE_SCOPES[0]
+  );
+  const [exclusions, setExclusions] = useState<string>(
+    isStudent
+      ? 'No formal legal advice, pleading/notice drafting for filing, or court representation. Supervised academic research memo only.'
+      : 'Court vakalatnama/appearance charges and third-party filing fees excluded unless agreed separately.'
+  );
+  const [coverNote, setCoverNote] = useState<string>(
+    isStudent
+      ? 'I will prepare a structured preliminary academic research memo summarizing applicable Indian statutory sections, limitation ranges, and reported Supreme Court judgments for discussion with an enrolled advocate.'
+      : 'I have reviewed the redacted brief and timeline markers and can conduct a focused consultation and written review within the quoted turnaround.'
+  );
+
+  const [confirmBinding, setConfirmBinding] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [bidSubmitted, setBidSubmitted] = useState(false);
+  const [bidError, setBidError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setProposedFee(isStudent ? 499 : 2500);
+    setTurnaroundDays(isStudent ? 1 : 2);
+    setScopeOfWork(isStudent ? STUDENT_ALLOWED_SCOPES[0] : ADVOCATE_SCOPES[0]);
+  }, [isStudent]);
+
+  const filteredCases = cases.filter((c) => {
+    const q = searchFilter.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      c.title.toLowerCase().includes(q) ||
+      c.summary.toLowerCase().includes(q) ||
+      c.clientCity.toLowerCase().includes(q) ||
+      c.domain.toLowerCase().includes(q);
+    const matchesDomain = selectedDomain === 'ALL' || c.domain === selectedDomain;
+    return matchesSearch && matchesDomain;
+  });
+
+  const selectedCase =
+    filteredCases.find((c) => c.id === selectedCaseId) ||
+    cases.find((c) => c.id === selectedCaseId) ||
+    filteredCases[0] ||
+    null;
+
+  const validateQuote = (): string | null => {
+    if (isStudent && (proposedFee < 0 || proposedFee > 999)) {
+      return 'Law Student Intern proposals must be between ₹0 and ₹999.';
+    }
+    if (!isStudent && (proposedFee < 0 || proposedFee > 500000)) {
+      return 'Proposed fee must be between ₹0 and ₹5,00,000.';
+    }
+    if (turnaroundDays < 1 || turnaroundDays > 90) {
+      return 'Turnaround time must be between 1 and 90 days.';
+    }
+    if (scopeOfWork.trim().length < 10) {
+      return 'Scope of work must be at least 10 characters.';
+    }
+    if (coverNote.trim().length < 15) {
+      return 'Please provide at least 15 characters explaining your approach.';
+    }
+    if (!confirmBinding) {
+      return 'Please tick the binding proposal acknowledgment before submitting.';
+    }
+    return null;
+  };
+
+  const handleBidSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCase) return;
+    setBidError(null);
+
+    const validationError = validateQuote();
+    if (validationError) {
+      setBidError(validationError);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await onSubmitBid(selectedCase.id, {
+        proposedFee,
+        turnaroundDays,
+        scopeOfWork: scopeOfWork.trim(),
+        exclusions: exclusions.trim(),
+        coverNote: coverNote.trim(),
+      });
+
+      if (!res.ok) {
+        setBidError(res.error || 'Failed to submit proposal.');
+        return;
+      }
+
+      setBidSubmitted(true);
+      setConfirmBinding(false);
+      setTimeout(() => setBidSubmitted(false), 3000);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const winningQuote = selectedCase?.quotes.find((q) => q.id === selectedCase.acceptedQuoteId);
+  const isSelectedProposalAccepted =
+    (selectedCase?.status === 'COUNSEL_ASSIGNED' || selectedCase?.status === 'COMPLETED') &&
+    (userRole === 'ADMIN' || !currentUserId || winningQuote?.counselId === currentUserId);
+
+  const filterOptions = ['ALL', ...CASE_DOMAINS];
+
+  return (
+    <div className={`flex-1 w-full h-full flex flex-col md:flex-row overflow-hidden ${NYAYA_THEME.pageShell}`}>
+      {/* Mobile Pane Switcher */}
+      <div className="flex md:hidden border-b border-stone-200 bg-white p-2 gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => setMobilePane('list')}
+          className={`flex-1 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition ${
+            mobilePane === 'list' ? 'bg-[#111512] text-white' : 'bg-[#ECECE5] text-[#596058]'
+          }`}
+        >
+          <List className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Cases List ({filteredCases.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePane('detail')}
+          className={`flex-1 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition ${
+            mobilePane === 'detail' ? 'bg-[#111512] text-white' : 'bg-[#ECECE5] text-[#596058]'
+          }`}
+        >
+          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>{selectedCase ? 'Case Details & Bid' : 'Select Case'}</span>
+        </button>
+      </div>
+
+      {/* Left Column: Search, Wrapped Filters, and Case Feed */}
+      <aside
+        aria-label="Case discovery filters and feed"
+        className={`${
+          mobilePane === 'list' ? 'flex' : 'hidden md:flex'
+        } w-full md:w-[360px] lg:w-[400px] h-full border-b md:border-b-0 md:border-r border-stone-200 flex-col bg-white shrink-0 overflow-hidden`}
+      >
+        <div className="p-4 border-b border-stone-200 space-y-3 bg-[#F7F7F3] shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="font-display text-xs uppercase tracking-wider font-bold text-[#111512]">
+              {isStudent ? 'Academic Research Radar' : 'Case Discovery Radar'}
+            </h1>
+            <span className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold ${NYAYA_THEME.badgeMuted}`}>
+              {filteredCases.length} Results
+            </span>
+          </div>
+
+          <div className="relative">
+            <label htmlFor="radar-search-input" className="sr-only">
+              Search cases by keyword, statutory section, or city
+            </label>
+            <Search className="w-4 h-4 text-[#596058] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+            <input
+              id="radar-search-input"
+              type="search"
+              value={searchFilter}
+              onChange={(e) => setSearchFilter(e.target.value)}
+              placeholder="Search city, statute, dispute..."
+              className="w-full bg-white border border-stone-300 focus:border-[#111512] rounded-xl pl-9 pr-3 py-2 text-xs text-[#111512] placeholder-[#596058] focus:outline-none transition"
+            />
+          </div>
+
+          {/* Wrapped Filters */}
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter cases by legal category">
+            {filterOptions.map((domain) => (
+              <button
+                key={domain}
+                type="button"
+                aria-pressed={selectedDomain === domain}
+                onClick={() => setSelectedDomain(domain)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition border ${
+                  selectedDomain === domain
+                    ? 'bg-[#111512] text-white border-[#111512] font-semibold'
+                    : 'bg-white text-[#596058] border-stone-200 hover:text-[#111512] hover:border-stone-300'
+                }`}
+              >
+                {domain}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto divide-y divide-stone-200">
+          {filteredCases.length === 0 ? (
+            <div className="p-8 text-center text-xs text-[#596058]">
+              No matters match current filters. Clear search or switch category.
+            </div>
+          ) : (
+            filteredCases.map((c) => {
+              const isSelected = selectedCase?.id === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedCaseId(c.id);
+                    setBidError(null);
+                    setConfirmBinding(false);
+                    setMobilePane('detail');
+                  }}
+                  className={`w-full text-left p-4 transition-colors block ${
+                    isSelected
+                      ? 'bg-[#F3F6EC] border-l-4 border-[#3B5611]'
+                      : 'hover:bg-[#F7F7F3] border-l-4 border-transparent'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <h2 className="text-xs font-bold text-[#111512] line-clamp-2">{c.title}</h2>
+                    {c.isDemo && (
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 font-semibold ${NYAYA_THEME.badgeMuted}`}>
+                        Demo
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-[11px] text-[#596058] line-clamp-2 mt-1.5 leading-relaxed">
+                    {c.summary}
+                  </p>
+
+                  <div className="flex items-center justify-between text-[11px] text-[#596058] mt-2.5 gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1">
+                        <MapPin className="w-3 h-3 text-[#3B5611]" aria-hidden="true" />
+                        <span>{c.clientCity}</span>
+                      </span>
+                      <span>&bull;</span>
+                      <span>{c.domain}</span>
+                    </div>
+                    <span className="text-[#111512] font-semibold">{c.quotes.length} proposals</span>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </aside>
+
+      {/* Right Column: Privacy-Safe Details + Role-Bounded Proposal Form */}
+      <main
+        aria-label="Selected case summary and proposal submission"
+        className={`${
+          mobilePane === 'detail' ? 'block' : 'hidden md:block'
+        } flex-1 h-full overflow-y-auto p-4 sm:p-8 space-y-6 bg-[#F7F7F3]`}
+      >
+        {/* Role & KYC Status Banners */}
+        {kycStatus !== 'VERIFIED' && (userRole === 'ADVOCATE' || userRole === 'STUDENT_INTERN') && (
+          <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs flex items-start gap-3">
+            <AlertCircle className="w-4 h-4 shrink-0 text-amber-700 mt-0.5" aria-hidden="true" />
+            <div>
+              <strong>KYC Status: {kycStatus}.</strong> You can inspect redacted briefs right now, while submitting proposals unlocks once an Admin verifies your submitted credentials.
+            </div>
+          </div>
+        )}
+
+        {isStudent && (
+          <div className="p-4 rounded-xl bg-[#F3F6EC] border border-[#D6E3BC] text-[#2B3A18] text-xs flex items-start gap-3">
+            <GraduationCap className="w-4 h-4 shrink-0 text-[#3B5611] mt-0.5" aria-hidden="true" />
+            <div>
+              <strong>Student Research Boundary:</strong> Law student interns may only quote up to <strong>₹999</strong> for <strong>supervised preliminary academic research memos</strong>. Drafting legal notices/pleadings for filing, giving formal legal advice, or representing clients is strictly prohibited.
+            </div>
+          </div>
+        )}
+
+        {selectedCase ? (
+          <div className="max-w-3xl mx-auto space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between pb-4 border-b border-stone-200 gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center flex-wrap gap-2">
+                  <span className={`text-xs px-2.5 py-0.5 rounded-full font-semibold ${NYAYA_THEME.badgeMuted}`}>
+                    {selectedCase.domain}
+                  </span>
+                  <span className="text-xs text-[#596058]">Jurisdiction: {selectedCase.clientCity}</span>
+                  <span className="text-xs text-[#596058]">Client: {selectedCase.clientName}</span>
+                  {selectedCase.urgency && (
+                    <span className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold ${NYAYA_THEME.badgePending}`}>
+                      {selectedCase.urgency}
+                    </span>
+                  )}
+                  {selectedCase.incidentDate && (
+                    <span className="text-xs text-[#596058] inline-flex items-center gap-1">
+                      <Calendar className="w-3 h-3" aria-hidden="true" />
+                      <span>{selectedCase.incidentDate}</span>
+                    </span>
+                  )}
+                </div>
+                <h2 className="font-display text-lg font-bold text-[#111512]">{selectedCase.title}</h2>
+              </div>
+
+              {isSelectedProposalAccepted && (
+                <button
+                  type="button"
+                  onClick={() => onJoinVideoRoom(selectedCase)}
+                  className={NYAYA_THEME.primaryBtn}
+                >
+                  <Video className="w-4 h-4" aria-hidden="true" />
+                  <span>Open Consultation Room</span>
+                </button>
+              )}
+            </div>
+
+            <div className={`${NYAYA_THEME.card} p-5 space-y-2`}>
+              <div className="text-[11px] text-[#596058] uppercase font-bold tracking-wider">
+                Privacy-Protected Factual Brief
+              </div>
+              <p className="text-sm text-[#111512] leading-relaxed whitespace-pre-wrap">
+                {selectedCase.fullNarrative || selectedCase.summary}
+              </p>
+            </div>
+
+            <div className={`${NYAYA_THEME.card} p-5 space-y-2.5`}>
+              <div className="text-[11px] text-[#596058] uppercase font-bold tracking-wider">
+                Tagged Statutes (Verify Applicability Independently)
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {selectedCase.statutoryCitations.map((sec, i) => (
+                  <span
+                    key={i}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${NYAYA_THEME.badgeVerified}`}
+                  >
+                    {sec}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {selectedCase.documents.length > 0 && (
+              <div className={`${NYAYA_THEME.card} p-5 space-y-3`}>
+                <div className="text-[11px] text-[#596058] uppercase font-bold tracking-wider">
+                  Redacted Case Attachments ({selectedCase.documents.length})
+                </div>
+                <div className="space-y-2.5">
+                  {selectedCase.documents.map((d) => (
+                    <div
+                      key={d.id}
+                      className="p-3.5 rounded-xl bg-[#F7F7F3] border border-stone-200 text-xs space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FileText className="w-4 h-4 text-[#3B5611] shrink-0" aria-hidden="true" />
+                          <span className="font-semibold text-[#111512] truncate">{d.name}</span>
+                          <span className="text-[#596058] shrink-0">({d.wordCount} words)</span>
+                        </div>
+                        <span className={`text-[11px] px-2 py-0.5 rounded-full shrink-0 font-semibold ${NYAYA_THEME.badgeMuted}`}>
+                          {d.riskScore}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#464D45] font-mono leading-relaxed">
+                        {d.previewSnippet}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Proposal Form */}
+            {(userRole === 'ADVOCATE' || userRole === 'STUDENT_INTERN') &&
+              (selectedCase.status === 'OPEN_FOR_QUOTES' ? (
+                <div className={`${NYAYA_THEME.card} p-5 sm:p-6 space-y-4`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      {isStudent ? (
+                        <GraduationCap className="w-4 h-4 text-[#3B5611]" aria-hidden="true" />
+                      ) : (
+                        <Scale className="w-4 h-4 text-[#3B5611]" aria-hidden="true" />
+                      )}
+                      <h3 className="font-display text-base font-bold text-[#111512]">
+                        {isStudent ? 'Submit Research Memo Proposal' : 'Submit Advocate Consultation Proposal'}
+                      </h3>
+                    </div>
+                    <span className="text-[11px] text-[#596058] inline-flex items-center gap-1">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#3B5611]" aria-hidden="true" />
+                      <span>10% platform allocation in demo escrow</span>
+                    </span>
+                  </div>
+
+                  {bidError && (
+                    <div
+                      role="alert"
+                      className={`p-3 rounded-xl text-xs flex items-start gap-2 ${NYAYA_THEME.badgeRejected}`}
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+                      <span>{bidError}</span>
+                    </div>
+                  )}
+
+                  {bidSubmitted && (
+                    <div
+                      role="status"
+                      className={`p-3 rounded-xl text-xs flex items-start gap-2 ${NYAYA_THEME.badgeVerified}`}
+                    >
+                      <Check className="w-4 h-4 shrink-0 mt-0.5 text-[#3B5611]" />
+                      <span>Proposal recorded successfully. Track it under My Proposals.</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleBidSubmit} className="space-y-4 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label htmlFor="proposal-fee" className="block text-[#111512] font-semibold mb-1">
+                          Proposed Fee (INR) {isStudent ? '(Hard cap: ₹0–₹999)' : '*'}
+                        </label>
+                        <input
+                          id="proposal-fee"
+                          type="number"
+                          min={0}
+                          max={isStudent ? 999 : 500000}
+                          required
+                          value={proposedFee}
+                          onChange={(e) => setProposedFee(parseInt(e.target.value, 10) || 0)}
+                          className={NYAYA_THEME.input}
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="proposal-days" className="block text-[#111512] font-semibold mb-1">
+                          Delivery Turnaround (Days) *
+                        </label>
+                        <input
+                          id="proposal-days"
+                          type="number"
+                          min={1}
+                          max={90}
+                          required
+                          value={turnaroundDays}
+                          onChange={(e) => setTurnaroundDays(parseInt(e.target.value, 10) || 1)}
+                          className={NYAYA_THEME.input}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="proposal-scope" className="block text-[#111512] font-semibold mb-1">
+                        {isStudent ? 'Permitted Research Scope *' : 'Service Scope *'}
+                      </label>
+                      {isStudent ? (
+                        <select
+                          id="proposal-scope"
+                          value={scopeOfWork}
+                          onChange={(e) => setScopeOfWork(e.target.value)}
+                          className={NYAYA_THEME.input}
+                        >
+                          {STUDENT_ALLOWED_SCOPES.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <div className="space-y-2">
+                          <select
+                            aria-label="Choose advocate scope preset"
+                            onChange={(e) => e.target.value && setScopeOfWork(e.target.value)}
+                            value={ADVOCATE_SCOPES.includes(scopeOfWork as any) ? scopeOfWork : ''}
+                            className={NYAYA_THEME.input}
+                          >
+                            <option value="">Select preset or customize below...</option>
+                            {ADVOCATE_SCOPES.map((s) => (
+                              <option key={s} value={s}>
+                                {s}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            id="proposal-scope"
+                            type="text"
+                            required
+                            value={scopeOfWork}
+                            onChange={(e) => setScopeOfWork(e.target.value)}
+                            className={NYAYA_THEME.input}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <label htmlFor="proposal-exclusions" className="block text-[#111512] font-semibold mb-1">
+                        Explicit Exclusions (Shown to client before selection)
+                      </label>
+                      <input
+                        id="proposal-exclusions"
+                        type="text"
+                        value={exclusions}
+                        readOnly={isStudent}
+                        onChange={(e) => setExclusions(e.target.value)}
+                        className={NYAYA_THEME.input}
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="proposal-note" className="block text-[#111512] font-semibold mb-1">
+                        Approach Note (Avoid outcome guarantees) *
+                      </label>
+                      <textarea
+                        id="proposal-note"
+                        rows={3}
+                        required
+                        value={coverNote}
+                        onChange={(e) => setCoverNote(e.target.value)}
+                        className={`${NYAYA_THEME.input} resize-none`}
+                      />
+                    </div>
+
+                    <label className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#F7F7F3] border border-stone-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={confirmBinding}
+                        onChange={(e) => setConfirmBinding(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-stone-300 text-[#111512]"
+                      />
+                      <span className="text-[11px] text-[#464D45] leading-relaxed">
+                        I confirm this proposal accurately states the fee (₹{proposedFee.toLocaleString()}), delivery timeline ({turnaroundDays} days), and exclusions, and commit to deliver the stated scope if selected by the client.
+                      </span>
+                    </label>
+
+                    <button
+                      type="submit"
+                      disabled={kycStatus !== 'VERIFIED' || submitting || !confirmBinding}
+                      className="w-full py-2.5 rounded-xl bg-[#C5F154] hover:bg-[#D2F772] text-[#111512] font-bold text-xs transition flex items-center justify-center gap-2 disabled:opacity-45"
+                    >
+                      <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {submitting
+                          ? 'Submitting Proposal...'
+                          : isStudent
+                            ? 'Confirm & Submit Research Proposal'
+                            : 'Confirm & Submit Advocate Proposal'}
+                      </span>
+                    </button>
+                  </form>
+                </div>
+              ) : (
+                <div className={`${NYAYA_THEME.card} p-5 text-center text-xs text-[#596058]`}>
+                  This matter is no longer accepting new proposals ({selectedCase.status}).
+                </div>
+              ))}
+          </div>
+        ) : (
+          <div className="p-12 text-center text-sm text-[#596058]">
+            Choose a case from the list to review factual background, statutory tags, and attachments.
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};
