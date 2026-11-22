@@ -202,7 +202,7 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
               {isStudent ? 'Academic Research Radar' : 'Case Discovery Radar'}
             </h1>
             <span className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold ${NYAYA_THEME.badgeMuted}`}>
-              {filteredCases.length} Results
+              {filteredCases.length} {filteredCases.length === 1 ? 'Result' : 'Results'}
             </span>
           </div>
 
@@ -287,7 +287,7 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                       <span>&bull;</span>
                       <span>{c.domain}</span>
                     </div>
-                    <span className="text-[#111512] font-semibold">{c.quotes.length} proposals</span>
+                    <span className="text-[#111512] font-semibold">{c.quotes.length} {c.quotes.length === 1 ? 'proposal' : 'proposals'}</span>
                   </div>
                 </button>
               );
@@ -464,7 +464,7 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                         <input
                           id="proposal-fee"
                           type="number"
-                          min={0}
+                          min={isStudent ? 0 : 500}
                           max={isStudent ? 999 : 500000}
                           required
                           value={proposedFee}
@@ -570,7 +570,7 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                         className="mt-0.5 h-4 w-4 rounded border-stone-300 text-[#111512]"
                       />
                       <span className="text-[11px] text-[#464D45] leading-relaxed">
-                        I confirm this proposal accurately states the fee (₹{proposedFee.toLocaleString()}), delivery timeline ({turnaroundDays} days), and exclusions, and commit to deliver the stated scope if selected by the client.
+                        I confirm this proposal accurately states the fee (₹{proposedFee.toLocaleString()}), delivery timeline ({turnaroundDays} {turnaroundDays === 1 ? 'day' : 'days'}), and exclusions, and commit to deliver the stated scope if selected by the client.
                       </span>
                     </label>
 
