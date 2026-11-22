@@ -685,7 +685,7 @@ export const ProposalsPage: React.FC<ProposalsPageProps> = ({
         }
         consequenceNote={
           confirmAccept
-            ? `Scope: ${confirmAccept.quote.scopeOfWork}. Exclusions: ${confirmAccept.quote.exclusions || 'Standard exclusions apply.'} Note: Escrow is simulated in this demo environment (no real payment is charged).`
+            ? `Scope: ${confirmAccept.quote.scopeOfWork}. Exclusions: ${confirmAccept.quote.exclusions || 'Standard exclusions apply.'} 100% of the professional fee (₹${confirmAccept.quote.proposedFee.toLocaleString('en-IN')}) is allocated to counsel with a flat ${confirmAccept.quote.proposedFee === 0 ? '₹0 (Pro Bono)' : '₹99'} software facilitation fee in demo escrow.`
             : undefined
         }
         confirmLabel="Accept proposal & open room"

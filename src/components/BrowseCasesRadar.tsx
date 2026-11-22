@@ -575,7 +575,7 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                     </div>
                     <span className="text-[11px] text-[#596058] inline-flex items-center gap-1">
                       <ShieldCheck className="w-3.5 h-3.5 text-[#3B5611]" aria-hidden="true" />
-                      <span>10% platform allocation in demo escrow</span>
+                      <span>100% fee to counsel &bull; Flat ₹99 platform tech fee</span>
                     </span>
                   </div>
 

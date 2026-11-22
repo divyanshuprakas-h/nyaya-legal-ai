@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { LegalCase, AdvocateQuote } from '../types';
-import { PLATFORM_FEE_RATE } from '../data/statutes';
+import { PLATFORM_FLAT_FEE_INR } from '../data/statutes';
 
 interface ClientProposalsViewProps {
   cases: LegalCase[];
@@ -370,22 +370,22 @@ export const ClientProposalsView: React.FC<ClientProposalsViewProps> = ({
               {/* Transparent Fee Breakdown */}
               {(() => {
                 const total = confirmTarget.quote.proposedFee;
-                const fee = Math.round(total * PLATFORM_FEE_RATE);
-                const payout = total - fee;
+                const fee = total === 0 ? 0 : PLATFORM_FLAT_FEE_INR;
+                const grandTotal = total + fee;
                 return (
-                  <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-1.5">
+                  <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-1.5 text-xs">
                     <div className="font-semibold text-white">Fee &amp; Demo Escrow Breakdown</div>
                     <div className="flex justify-between">
-                      <span>Quoted Amount</span>
+                      <span className="text-white/80">Counsel Professional Fee (100% Payout)</span>
                       <span className="font-semibold text-white">₹{total.toLocaleString()}</span>
                     </div>
                     <div className="flex justify-between text-white/65">
-                      <span>Platform Fee Allocation (10% illustrative)</span>
-                      <span>₹{fee.toLocaleString()}</span>
+                      <span>Platform Tech &amp; Escrow Fee (Flat)</span>
+                      <span>{total === 0 ? '₹0 (Waived for Pro Bono)' : `₹${fee.toLocaleString()}`}</span>
                     </div>
-                    <div className="flex justify-between text-white/65">
-                      <span>Provider Release Allocation (90%)</span>
-                      <span>₹{payout.toLocaleString()}</span>
+                    <div className="flex justify-between text-white font-semibold pt-1 border-t border-white/10">
+                      <span>Total Demo Commitment</span>
+                      <span>₹{grandTotal.toLocaleString()}</span>
                     </div>
                   </div>
                 );
