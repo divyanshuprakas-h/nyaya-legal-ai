@@ -15,6 +15,7 @@ import {
   Calendar,
   Briefcase,
   X,
+  Printer,
 } from 'lucide-react';
 import { LegalCase } from '../../types';
 import { ClientCaseDraft, ClientDocumentItem, ClientPageId } from './clientTypes';
@@ -99,7 +100,16 @@ export const MyCasesPage: React.FC<MyCasesPageProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0 no-print">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="px-3.5 py-2 rounded-xl border border-stone-300 bg-white text-[#111512] text-xs font-semibold hover:bg-stone-50 inline-flex items-center gap-1.5"
+                title="Print or Save Case Dossier as PDF"
+              >
+                <Printer className="w-3.5 h-3.5 text-stone-600" />
+                <span>Export PDF / Print</span>
+              </button>
               <button
                 type="button"
                 onClick={() => onNavigate('proposals')}

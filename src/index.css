@@ -73,3 +73,8 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(17, 21, 18, 0.34);
 }
+
+@media print {
+  .no-print, nav, aside { display: none !important; }
+  body { background: #fff !important; color: #000 !important; }
+}

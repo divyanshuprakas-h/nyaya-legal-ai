@@ -7,6 +7,7 @@ import {
   Scale,
   Trash2,
   Lock,
+  Printer,
 } from 'lucide-react';
 import { LegalDocument } from '../types';
 
@@ -43,7 +44,17 @@ export const CaseDossierView: React.FC<CaseDossierViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
+        <div className="flex items-center gap-2.5 flex-wrap no-print">
+          {activeDoc && (
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="px-3.5 py-2 rounded-xl bg-[#16181f] hover:bg-[#1f222c] border border-white/15 text-xs font-medium text-emerald-300 transition inline-flex items-center gap-1.5"
+            >
+              <Printer className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+              <span>Export PDF / Print</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onAttachDoc}
