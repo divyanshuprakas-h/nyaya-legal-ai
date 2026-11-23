@@ -17,9 +17,12 @@ export const StatutoryRAGView: React.FC = () => {
 
   const filtered = VERIFIED_STATUTES.filter((s) => {
     const q = filter.trim().toLowerCase();
+    const cleanQ = q.replace(/section\s*/i, '');
+    const cleanCode = s.code.toLowerCase().replace(/section\s*/i, '');
     const matchesSearch =
       !q ||
       s.code.toLowerCase().includes(q) ||
+      cleanCode.includes(cleanQ) ||
       s.title.toLowerCase().includes(q) ||
       s.legacyMapping.toLowerCase().includes(q) ||
       s.act.toLowerCase().includes(q) ||
@@ -58,19 +61,43 @@ export const StatutoryRAGView: React.FC = () => {
             </p>
           </div>
 
-          <div className="relative w-full sm:w-72 shrink-0">
-            <label htmlFor="bare-act-search" className="sr-only">
-              Filter statutes by section, IPC/CrPC mapping, or topic
-            </label>
-            <Search className="w-4 h-4 text-[#596058] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
-            <input
-              id="bare-act-search"
-              type="search"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter e.g. BNS 316, BNS 318, 420, 138..."
-              className="w-full bg-white border border-stone-300 focus:border-[#111512] rounded-xl pl-9 pr-3 py-2 text-xs text-[#111512] placeholder-[#596058] focus:outline-none transition"
-            />
+          <div className="flex flex-col gap-1.5 w-full sm:w-80 shrink-0">
+            <div className="relative w-full">
+              <label htmlFor="bare-act-search" className="sr-only">
+                Filter statutes by section, IPC/CrPC mapping, or topic
+              </label>
+              <Search className="w-4 h-4 text-[#596058] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+              <input
+                id="bare-act-search"
+                type="search"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="Filter e.g. BNS 316, BNS 318, 420, 138..."
+                className="w-full bg-white border border-stone-300 focus:border-[#111512] rounded-xl pl-9 pr-3 py-2 text-xs text-[#111512] placeholder-[#596058] focus:outline-none transition"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+              <span className="text-[#596058]">Quick:</span>
+              {['BNS 316', 'BNS 318', '138', 'BNSS 35'].map((quickTag) => (
+                <button
+                  key={quickTag}
+                  type="button"
+                  onClick={() => setFilter(quickTag)}
+                  className={`px-1.5 py-0.5 rounded border transition ${filter === quickTag ? 'bg-[#111512] text-white border-[#111512]' : 'bg-white text-[#596058] border-stone-200 hover:border-stone-400'}`}
+                >
+                  {quickTag}
+                </button>
+              ))}
+              {filter && (
+                <button
+                  type="button"
+                  onClick={() => setFilter('')}
+                  className="px-1.5 py-0.5 rounded text-rose-600 hover:underline font-semibold"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
