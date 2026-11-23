@@ -473,7 +473,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       </span>
                     </div>
                     <div className="text-[#111512] font-medium">
-                      Gross: ₹{e.amount.toLocaleString()} &bull; Provider (90%): ₹{e.counselPayout.toLocaleString()} &bull; Platform (10%): ₹{e.platformFee.toLocaleString()}
+                      Gross: ₹{e.amount.toLocaleString()} &bull; Provider (100%): ₹{e.counselPayout.toLocaleString()} &bull; Platform Tech Fee: ₹{e.platformFee.toLocaleString()}
                     </div>
                     {e.note && <div className="text-[11px] text-[#596058]">{e.note}</div>}
                   </div>

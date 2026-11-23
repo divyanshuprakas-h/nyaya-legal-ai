@@ -2400,16 +2400,17 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), async (r
       await runner.execute("UPDATE quotations SET status = 'REJECTED' WHERE case_id = ? AND id != ?", [targetCase.id, quoteId]);
       await runner.execute("UPDATE cases SET status = 'COUNSEL_ASSIGNED', accepted_quote_id = ? WHERE id = ?", [quoteId, targetCase.id]);
 
-      const platformFee = Math.round(quote.proposed_fee * 0.1);
-      const counselPayout = quote.proposed_fee - platformFee;
+      const counselPayout = quote.proposed_fee;
+      const platformFee = quote.proposed_fee === 0 ? 0 : 99; // Flat platform technology & escrow facilitation fee (BCI Rule 36 compliant; waived for pro-bono)
+      const totalAmount = counselPayout + platformFee;
       let escrowId = null;
 
       if (ENABLE_DEMO_PAYMENTS) {
         escrowId = generateId('esc');
         await runner.execute(`
           INSERT INTO escrow_transactions (id, case_id, quotation_id, client_id, counsel_id, amount, platform_fee, counsel_payout, status, is_demo, note)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'HELD_IN_ESCROW', 1, 'Demo Escrow Simulation — no real payment card/UPI processed')
-        `, [escrowId, targetCase.id, quoteId, req.user.id, quote.counsel_id, quote.proposed_fee, platformFee, counselPayout]);
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'HELD_IN_ESCROW', 1, 'Demo Escrow Simulation — flat platform tech fee under BCI Rule 36 compliance; 100% professional fee allocated to counsel')
+        `, [escrowId, targetCase.id, quoteId, req.user.id, quote.counsel_id, totalAmount, platformFee, counselPayout]);
       }
 
       await createNotification(
