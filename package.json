@@ -1,5 +1,5 @@
 {
-  "name": "legal-voice-ai",
+  "name": "nyaya-legal-ai",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -10,7 +10,8 @@
     "provision:admin": "node server/scripts/provision-admin.js",
     "test:regression": "node server/scripts/regression-check.mjs",
     "client": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "test": "node --test tests/*.test.js"
   },
   "overrides": {
     "csstype": "3.2.3"
