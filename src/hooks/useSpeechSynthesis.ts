@@ -181,3 +181,101 @@ export function useSpeechSynthesis({
         startSpeechWaveSimulation();
         onStartRef.current?.();
       };
+
+      utterance.onend = () => {
+        if (expectedGenId !== generationIdRef.current) return;
+        playNextInQueue(expectedGenId);
+      };
+
+      utterance.onerror = (e) => {
+        if (e.error !== 'interrupted' && e.error !== 'canceled') {
+          console.warn('Speech synthesis error:', e);
+        }
+        if (expectedGenId !== generationIdRef.current) return;
+        playNextInQueue(expectedGenId);
+      };
+
+      window.speechSynthesis.speak(utterance);
+    },
+    [pickVoiceForLang, startSpeechWaveSimulation, stopSpeechWaveSimulation]
+  );
+
+  const stop = useCallback(() => {
+    generationIdRef.current += 1;
+    queueRef.current = [];
+    isQueuePlayingRef.current = false;
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+    stopSpeechWaveSimulation();
+  }, [stopSpeechWaveSimulation]);
+
+  const speak = useCallback(
+    (text: string, options: SpeakOptions = {}) => {
+      if (typeof window === 'undefined' || !window.speechSynthesis) return;
+
+      stop();
+      const cleaned = cleanTextForSpeech(text);
+      if (!cleaned) return;
+
+      const genId = generationIdRef.current;
+      queueRef.current.push({ text: cleaned, options });
+      isQueuePlayingRef.current = true;
+      playNextInQueue(genId);
+    },
+    [playNextInQueue, stop]
+  );
+
+  const enqueueSentence = useCallback(
+    (sentence: string, options: SpeakOptions = {}) => {
+      if (typeof window === 'undefined' || !window.speechSynthesis) return;
+      const cleaned = cleanTextForSpeech(sentence);
+      if (!cleaned) return;
+
+      queueRef.current.push({ text: cleaned, options });
+      if (!isQueuePlayingRef.current) {
+        isQueuePlayingRef.current = true;
+        playNextInQueue(generationIdRef.current);
+      }
+    },
+    [playNextInQueue]
+  );
+
+  const pause = useCallback(() => {
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.pause();
+    }
+  }, []);
+
+  const resume = useCallback(() => {
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.resume();
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      generationIdRef.current += 1;
+      queueRef.current = [];
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+      stopSpeechWaveSimulation();
+    };
+  }, [stopSpeechWaveSimulation]);
+
+  return {
+    voices,
+    selectedVoice,
+    setSelectedVoice,
+    isSpeaking,
+    speechEnergy,
+    speechOutputAvailable,
+    speak,
+    enqueueSentence,
+    stop,
+    pause,
+    resume,
+  };
+}
