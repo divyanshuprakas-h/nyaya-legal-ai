@@ -216,11 +216,15 @@ async function sendTransactionalEmail({ to, subject, text }) {
 }
 
 function isValidGeminiKey(key) {
-  return typeof key === 'string' && key.startsWith('AIzaSy') && key.length >= 35 && !key.includes('[SENSITIVE]');
+  if (typeof key !== 'string') return false;
+  const cleaned = key.trim().replace(/^["']|["']$/g, '');
+  return cleaned.startsWith('AIzaSy') && cleaned.length >= 35 && !cleaned.includes('[SENSITIVE]');
 }
 
 function isValidOpenAIKey(key) {
-  return typeof key === 'string' && key.startsWith('sk-') && key.length >= 20 && !key.includes('[SENSITIVE]');
+  if (typeof key !== 'string') return false;
+  const cleaned = key.trim().replace(/^["']|["']$/g, '');
+  return cleaned.startsWith('sk-') && cleaned.length >= 20 && !cleaned.includes('[SENSITIVE]');
 }
 
 app.get('/api/ready', async (_req, res) => {
@@ -2244,10 +2248,10 @@ app.post('/api/cases/:id/quotes', authenticate, requireRole('ADVOCATE', 'STUDENT
         error: { code: 'CASE_MODERATED', message: 'This case is currently hidden by moderation and cannot receive proposals.' },
       });
     }
-    if (targetCase.status !== 'OPEN_FOR_QUOTES') {
+    if (targetCase.status !== 'OPEN_FOR_QUOTES' || targetCase.accepted_quote_id || targetCase.assigned_advocate_id) {
       return res.status(409).json({
         success: false,
-        error: { code: 'CASE_CLOSED', message: 'This case is no longer open for proposals.' },
+        error: { code: 'CASE_ALREADY_ASSIGNED', message: 'This case has already been assigned to counsel and is closed for new proposals.' },
       });
     }
 
@@ -3255,8 +3259,8 @@ app.post('/api/chat', authenticate, async (req, res) => {
     // Never accept or trust API keys from the browser; use server configuration only
     const rawGeminiKey = dynamicConfig.geminiKey || process.env.GEMINI_API_KEY;
     const rawOpenAIKey = dynamicConfig.openaiKey || process.env.OPENAI_API_KEY;
-    const activeGeminiKey = isValidGeminiKey(rawGeminiKey) ? rawGeminiKey : '';
-    const activeOpenAIKey = isValidOpenAIKey(rawOpenAIKey) ? rawOpenAIKey : '';
+    const activeGeminiKey = isValidGeminiKey(rawGeminiKey) ? rawGeminiKey.trim().replace(/^["']|["']$/g, '') : '';
+    const activeOpenAIKey = isValidOpenAIKey(rawOpenAIKey) ? rawOpenAIKey.trim().replace(/^["']|["']$/g, '') : '';
 
     const priorHistory = dedupePriorHistory(history, message);
     const activeDocuments = selectReferencedDocuments(message, documents, useDocuments);
@@ -3288,7 +3292,7 @@ app.post('/api/chat', authenticate, async (req, res) => {
     if (tryGeminiFirst && activeGeminiKey) {
       try {
         const genAI = new GoogleGenerativeAI(activeGeminiKey);
-        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-1.5-flash', systemInstruction: systemPrompt });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-flash-latest', systemInstruction: systemPrompt });
         const chat = model.startChat({
           history: priorHistory.slice(-16).map((h) => ({ role: h.role === 'user' ? 'user' : 'model', parts: [{ text: h.content }] })),
         });
@@ -3446,7 +3450,7 @@ app.post('/api/chat/stream', authenticate, chatLimiter, async (req, res) => {
     if (tryGemini && activeGeminiKey) {
       try {
         const genAI = new GoogleGenerativeAI(activeGeminiKey);
-        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-1.5-flash', systemInstruction: systemPrompt });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-flash-latest', systemInstruction: systemPrompt });
         const chat = model.startChat({
           history: priorHistory.slice(-16).map((h) => ({
             role: h.role === 'user' ? 'user' : 'model',
@@ -3732,8 +3736,8 @@ app.post('/api/transcribe', authenticate, chatLimiter, async (req, res) => {
     const lang = req.body?.lang === 'hi-IN' ? 'hi-IN' : 'en-IN';
     const rawGeminiKey = dynamicConfig.geminiKey || process.env.GEMINI_API_KEY;
     const rawOpenAIKey = dynamicConfig.openaiKey || process.env.OPENAI_API_KEY;
-    const activeGeminiKey = isValidGeminiKey(rawGeminiKey) ? rawGeminiKey : '';
-    const activeOpenAIKey = isValidOpenAIKey(rawOpenAIKey) ? rawOpenAIKey : '';
+    const activeGeminiKey = isValidGeminiKey(rawGeminiKey) ? rawGeminiKey.trim().replace(/^["']|["']$/g, '') : '';
+    const activeOpenAIKey = isValidOpenAIKey(rawOpenAIKey) ? rawOpenAIKey.trim().replace(/^["']|["']$/g, '') : '';
 
     if (activeOpenAIKey) {
       try {
@@ -3760,7 +3764,7 @@ app.post('/api/transcribe', authenticate, chatLimiter, async (req, res) => {
     if (activeGeminiKey) {
       try {
         const genAI = new GoogleGenerativeAI(activeGeminiKey);
-        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-1.5-flash' });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-flash-latest' });
         const result = await model.generateContent([
           {
             inlineData: {

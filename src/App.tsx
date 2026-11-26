@@ -645,6 +645,9 @@ export function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
+        if (res.status === 409 || res.status === 403) {
+          await fetchCases();
+        }
         return { ok: false, error: data.error?.message || 'Failed to submit proposal.' };
       }
       await fetchCases();
@@ -896,6 +899,7 @@ export function App() {
               setActiveAdminView('video');
             }}
             userRole={authUser.role}
+            currentUserId={authUser.id}
             kycStatus={authUser.kyc_status}
           />
         )}

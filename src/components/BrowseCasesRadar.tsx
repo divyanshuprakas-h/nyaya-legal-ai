@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Search,
   MapPin,
@@ -14,6 +14,8 @@ import {
   List,
   Eye,
   BookOpen,
+  CheckCircle,
+  Lock,
 } from 'lucide-react';
 import { LegalCase, UserRole } from '../types';
 import { NYAYA_THEME } from './NyayaTheme';
@@ -58,8 +60,8 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
   const [searchFilter, setSearchFilter] = useState('');
   const [selectedDomain, setSelectedDomain] = useState('ALL');
 
-  const [proposedFee, setProposedFee] = useState<number>(isStudent ? 499 : 2500);
-  const [turnaroundDays, setTurnaroundDays] = useState<number>(isStudent ? 1 : 2);
+  const [feeInput, setFeeInput] = useState<string>(isStudent ? '499' : '2500');
+  const [daysInput, setDaysInput] = useState<string>(isStudent ? '1' : '2');
   const [scopeOfWork, setScopeOfWork] = useState<string>(
     isStudent ? STUDENT_ALLOWED_SCOPES[0] : ADVOCATE_SCOPES[0]
   );
@@ -80,22 +82,24 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
   const [bidError, setBidError] = useState<string | null>(null);
 
   useEffect(() => {
-    setProposedFee(isStudent ? 499 : 2500);
-    setTurnaroundDays(isStudent ? 1 : 2);
+    setFeeInput(isStudent ? '499' : '2500');
+    setDaysInput(isStudent ? '1' : '2');
     setScopeOfWork(isStudent ? STUDENT_ALLOWED_SCOPES[0] : ADVOCATE_SCOPES[0]);
   }, [isStudent]);
 
-  const filteredCases = cases.filter((c) => {
-    const q = searchFilter.trim().toLowerCase();
-    const matchesSearch =
-      !q ||
-      c.title.toLowerCase().includes(q) ||
-      c.summary.toLowerCase().includes(q) ||
-      c.clientCity.toLowerCase().includes(q) ||
-      c.domain.toLowerCase().includes(q);
-    const matchesDomain = selectedDomain === 'ALL' || c.domain === selectedDomain;
-    return matchesSearch && matchesDomain;
-  });
+  const filteredCases = useMemo(() => {
+    return cases.filter((c) => {
+      const q = searchFilter.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        c.title.toLowerCase().includes(q) ||
+        c.summary.toLowerCase().includes(q) ||
+        c.clientCity.toLowerCase().includes(q) ||
+        c.domain.toLowerCase().includes(q);
+      const matchesDomain = selectedDomain === 'ALL' || c.domain === selectedDomain;
+      return matchesSearch && matchesDomain;
+    });
+  }, [cases, searchFilter, selectedDomain]);
 
   const selectedCase =
     filteredCases.find((c) => c.id === selectedCaseId) ||
@@ -103,16 +107,71 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
     filteredCases[0] ||
     null;
 
+  const isCaseAssigned =
+    selectedCase?.status === 'COUNSEL_ASSIGNED' ||
+    selectedCase?.status === 'COMPLETED' ||
+    Boolean(selectedCase?.acceptedQuoteId);
+
+  const winningQuote = selectedCase?.quotes.find((q) => q.id === selectedCase.acceptedQuoteId);
+  const myExistingProposal = currentUserId
+    ? selectedCase?.quotes.find((q) => q.counselId === currentUserId)
+    : null;
+  const isMyProposalAccepted =
+    isCaseAssigned &&
+    Boolean(myExistingProposal && selectedCase?.acceptedQuoteId === myExistingProposal.id);
+
+  const isSelectedProposalAccepted =
+    isCaseAssigned &&
+    (userRole === 'ADMIN' || !currentUserId || winningQuote?.counselId === currentUserId);
+
+  const trimmedFee = feeInput.trim();
+  const parsedFee = Number(trimmedFee);
+  const isFeeValidNumber = trimmedFee !== '' && !isNaN(parsedFee) && /^-?\d+$/.test(trimmedFee);
+
+  const feeError = useMemo(() => {
+    if (!trimmedFee) {
+      return 'Please enter a proposed fee amount.';
+    }
+    if (!isFeeValidNumber) {
+      return 'Please enter a valid whole number for fee amount (no decimals or letters).';
+    }
+    if (parsedFee < 0) {
+      return isStudent
+        ? 'Fee cannot be negative. Allowed student range is ₹0 to ₹999.'
+        : 'Fee cannot be negative. Minimum consultation fee is ₹500.';
+    }
+    if (isStudent && parsedFee > 999) {
+      return 'Student research memos are capped at ₹999 maximum by academic policy.';
+    }
+    if (!isStudent && parsedFee < 500) {
+      return 'Minimum advocate consultation fee is ₹500.';
+    }
+    if (!isStudent && parsedFee > 500000) {
+      return 'Proposed fee exceeds platform maximum limit of ₹5,00,000.';
+    }
+    return null;
+  }, [trimmedFee, isFeeValidNumber, parsedFee, isStudent]);
+
+  const trimmedDays = daysInput.trim();
+  const parsedDays = Number(trimmedDays);
+  const isDaysValidNumber = trimmedDays !== '' && !isNaN(parsedDays) && /^\d+$/.test(trimmedDays);
+
+  const daysError = useMemo(() => {
+    if (!trimmedDays) {
+      return 'Please enter turnaround days.';
+    }
+    if (!isDaysValidNumber) {
+      return 'Turnaround must be a positive whole number of days.';
+    }
+    if (parsedDays < 1 || parsedDays > 90) {
+      return 'Turnaround must be between 1 and 90 days.';
+    }
+    return null;
+  }, [trimmedDays, isDaysValidNumber, parsedDays]);
+
   const validateQuote = (): string | null => {
-    if (isStudent && (proposedFee < 0 || proposedFee > 999)) {
-      return 'Law Student Intern proposals must be between ₹0 and ₹999.';
-    }
-    if (!isStudent && (proposedFee < 0 || proposedFee > 500000)) {
-      return 'Proposed fee must be between ₹0 and ₹5,00,000.';
-    }
-    if (turnaroundDays < 1 || turnaroundDays > 90) {
-      return 'Turnaround time must be between 1 and 90 days.';
-    }
+    if (feeError) return feeError;
+    if (daysError) return daysError;
     if (scopeOfWork.trim().length < 10) {
       return 'Scope of work must be at least 10 characters.';
     }
@@ -139,8 +198,8 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
     setSubmitting(true);
     try {
       const res = await onSubmitBid(selectedCase.id, {
-        proposedFee,
-        turnaroundDays,
+        proposedFee: parsedFee,
+        turnaroundDays: parsedDays,
         scopeOfWork: scopeOfWork.trim(),
         exclusions: exclusions.trim(),
         coverNote: coverNote.trim(),
@@ -158,11 +217,6 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
       setSubmitting(false);
     }
   };
-
-  const winningQuote = selectedCase?.quotes.find((q) => q.id === selectedCase.acceptedQuoteId);
-  const isSelectedProposalAccepted =
-    (selectedCase?.status === 'COUNSEL_ASSIGNED' || selectedCase?.status === 'COMPLETED') &&
-    (userRole === 'ADMIN' || !currentUserId || winningQuote?.counselId === currentUserId);
 
   const filterOptions = ['ALL', ...CASE_DOMAINS];
 
@@ -252,6 +306,9 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
           ) : (
             filteredCases.map((c) => {
               const isSelected = selectedCase?.id === c.id;
+              const isItemAssigned = c.status === 'COUNSEL_ASSIGNED' || c.status === 'COMPLETED' || Boolean(c.acceptedQuoteId);
+              const isItemProposedByMe = Boolean(currentUserId && c.quotes.some((q) => q.counselId === currentUserId));
+
               return (
                 <button
                   key={c.id}
@@ -270,11 +327,26 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <h2 className="text-xs font-bold text-[#111512] line-clamp-2">{c.title}</h2>
-                    {c.isDemo && (
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 font-semibold ${NYAYA_THEME.badgeMuted}`}>
-                        Demo
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isItemAssigned ? (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded font-semibold bg-stone-200 text-stone-600">
+                          Assigned
+                        </span>
+                      ) : isItemProposedByMe ? (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded font-semibold bg-[#E4ECC8] text-[#2B3A18]">
+                          Proposed
+                        </span>
+                      ) : (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded font-semibold bg-emerald-100 text-emerald-800">
+                          Open
+                        </span>
+                      )}
+                      {c.isDemo && (
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${NYAYA_THEME.badgeMuted}`}>
+                          Demo
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <p className="text-[11px] text-[#596058] line-clamp-2 mt-1.5 leading-relaxed">
@@ -437,9 +509,58 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
               </div>
             )}
 
-            {/* Proposal Form */}
-            {(userRole === 'ADVOCATE' || userRole === 'STUDENT_INTERN') &&
-              (selectedCase.status === 'OPEN_FOR_QUOTES' ? (
+            {/* Proposal Section */}
+            {(userRole === 'ADVOCATE' || userRole === 'STUDENT_INTERN') && (
+              isMyProposalAccepted ? (
+                <div className={`${NYAYA_THEME.card} p-5 sm:p-6 space-y-3 bg-[#F3F6EC] border-[#A2B877]`}>
+                  <div className="flex items-center gap-2">
+                    <CheckCircle className="w-5 h-5 text-[#3B5611]" />
+                    <h3 className="font-display text-base font-bold text-[#111512]">
+                      Proposal Accepted &mdash; Matter Assigned to You
+                    </h3>
+                  </div>
+                  <p className="text-xs text-[#35432B] leading-relaxed">
+                    The client has accepted your proposal of ₹{myExistingProposal?.proposedFee.toLocaleString()} ({myExistingProposal?.turnaroundDays} {myExistingProposal?.turnaroundDays === 1 ? 'day' : 'days'}). You can proceed with deliverables and coordinate in the consultation room.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onJoinVideoRoom(selectedCase)}
+                    className={`${NYAYA_THEME.primaryBtn} inline-flex items-center gap-2`}
+                  >
+                    <Video className="w-4 h-4" />
+                    <span>Join Consultation Room</span>
+                  </button>
+                </div>
+              ) : isCaseAssigned ? (
+                <div className={`${NYAYA_THEME.card} p-5 sm:p-6 space-y-3 bg-stone-100/90 border-stone-300 text-stone-700`}>
+                  <div className="flex items-center gap-2">
+                    <Lock className="w-5 h-5 text-stone-600" />
+                    <h3 className="font-display text-base font-bold text-[#111512]">
+                      Matter Already Assigned &mdash; Proposals Closed
+                    </h3>
+                  </div>
+                  <p className="text-xs text-[#596058] leading-relaxed">
+                    This matter has already been assigned to counsel and is no longer accepting new proposals. You may explore other open cases in the radar.
+                  </p>
+                </div>
+              ) : myExistingProposal ? (
+                <div className={`${NYAYA_THEME.card} p-5 sm:p-6 space-y-3 bg-white border-stone-300`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <FileText className="w-5 h-5 text-[#3B5611]" />
+                      <h3 className="font-display text-base font-bold text-[#111512]">
+                        Proposal Already Submitted
+                      </h3>
+                    </div>
+                    <span className={`text-xs px-2.5 py-0.5 rounded-full font-semibold ${NYAYA_THEME.badgePending}`}>
+                      {myExistingProposal.status}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#464D45] leading-relaxed">
+                    You submitted a proposal of <strong>₹{myExistingProposal.proposedFee.toLocaleString()}</strong> ({myExistingProposal.turnaroundDays} {myExistingProposal.turnaroundDays === 1 ? 'day' : 'days'}) on this matter. You will be notified as soon as the client takes an action.
+                  </p>
+                </div>
+              ) : (
                 <div className={`${NYAYA_THEME.card} p-5 sm:p-6 space-y-4`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -486,14 +607,22 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                         </label>
                         <input
                           id="proposal-fee"
-                          type="number"
-                          min={isStudent ? 0 : 500}
-                          max={isStudent ? 999 : 500000}
+                          type="text"
+                          inputMode="numeric"
                           required
-                          value={proposedFee}
-                          onChange={(e) => setProposedFee(parseInt(e.target.value, 10) || 0)}
-                          className={NYAYA_THEME.input}
+                          value={feeInput}
+                          onChange={(e) => setFeeInput(e.target.value)}
+                          className={`${NYAYA_THEME.input} ${
+                            feeError ? 'border-red-400 focus:border-red-500 bg-red-50/20' : ''
+                          }`}
+                          placeholder={isStudent ? 'e.g. 499' : 'e.g. 2500'}
                         />
+                        {feeError && (
+                          <p className="mt-1 text-[11px] text-red-600 font-medium flex items-center gap-1" role="alert">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{feeError}</span>
+                          </p>
+                        )}
                       </div>
 
                       <div>
@@ -502,14 +631,22 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                         </label>
                         <input
                           id="proposal-days"
-                          type="number"
-                          min={1}
-                          max={90}
+                          type="text"
+                          inputMode="numeric"
                           required
-                          value={turnaroundDays}
-                          onChange={(e) => setTurnaroundDays(parseInt(e.target.value, 10) || 1)}
-                          className={NYAYA_THEME.input}
+                          value={daysInput}
+                          onChange={(e) => setDaysInput(e.target.value)}
+                          className={`${NYAYA_THEME.input} ${
+                            daysError ? 'border-red-400 focus:border-red-500 bg-red-50/20' : ''
+                          }`}
+                          placeholder="e.g. 2"
                         />
+                        {daysError && (
+                          <p className="mt-1 text-[11px] text-red-600 font-medium flex items-center gap-1" role="alert">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{daysError}</span>
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -593,14 +730,20 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                         className="mt-0.5 h-4 w-4 rounded border-stone-300 text-[#111512]"
                       />
                       <span className="text-[11px] text-[#464D45] leading-relaxed">
-                        I confirm this proposal accurately states the fee (₹{proposedFee.toLocaleString()}), delivery timeline ({turnaroundDays} {turnaroundDays === 1 ? 'day' : 'days'}), and exclusions, and commit to deliver the stated scope if selected by the client.
+                        I confirm this proposal accurately states the fee (₹{isFeeValidNumber && parsedFee >= 0 ? parsedFee.toLocaleString() : '---'}), delivery timeline ({isDaysValidNumber && parsedDays > 0 ? parsedDays : '---'} {parsedDays === 1 ? 'day' : 'days'}), and exclusions, and commit to deliver the stated scope if selected by the client.
                       </span>
                     </label>
 
                     <button
                       type="submit"
-                      disabled={kycStatus !== 'VERIFIED' || submitting || !confirmBinding}
-                      className="w-full py-2.5 rounded-xl bg-[#C5F154] hover:bg-[#D2F772] text-[#111512] font-bold text-xs transition flex items-center justify-center gap-2 disabled:opacity-45"
+                      disabled={
+                        kycStatus !== 'VERIFIED' ||
+                        submitting ||
+                        !confirmBinding ||
+                        Boolean(feeError) ||
+                        Boolean(daysError)
+                      }
+                      className="w-full py-2.5 rounded-xl bg-[#C5F154] hover:bg-[#D2F772] text-[#111512] font-bold text-xs transition flex items-center justify-center gap-2 disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
                     >
                       <Send className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>
@@ -613,11 +756,8 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                     </button>
                   </form>
                 </div>
-              ) : (
-                <div className={`${NYAYA_THEME.card} p-5 text-center text-xs text-[#596058]`}>
-                  This matter is no longer accepting new proposals ({selectedCase.status}).
-                </div>
-              ))}
+              )
+            )}
           </div>
         ) : (
           <div className="p-12 text-center text-sm text-[#596058]">

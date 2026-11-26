@@ -79,6 +79,7 @@ export const VideoConsultationRoom: React.FC<VideoConsultationRoomProps> = ({
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -149,6 +150,9 @@ export const VideoConsultationRoom: React.FC<VideoConsultationRoomProps> = ({
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       }
+      if (screenStreamRef.current) {
+        screenStreamRef.current.getTracks().forEach((track) => track.stop());
+      }
     };
   }, []);
 
@@ -196,18 +200,27 @@ export const VideoConsultationRoom: React.FC<VideoConsultationRoomProps> = ({
 
   const toggleScreenShare = async () => {
     if (isScreenSharing) {
+      if (screenStreamRef.current) {
+        screenStreamRef.current.getTracks().forEach((t) => t.stop());
+        screenStreamRef.current = null;
+      }
       setIsScreenSharing(false);
+      if (localVideoRef.current && mediaStreamRef.current) {
+        localVideoRef.current.srcObject = mediaStreamRef.current;
+      }
       return;
     }
     try {
       if (navigator.mediaDevices.getDisplayMedia) {
         const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        screenStreamRef.current = screenStream;
         if (localVideoRef.current) {
           localVideoRef.current.srcObject = screenStream;
         }
         setIsScreenSharing(true);
         screenStream.getVideoTracks()[0].onended = () => {
           setIsScreenSharing(false);
+          screenStreamRef.current = null;
           if (localVideoRef.current && mediaStreamRef.current) {
             localVideoRef.current.srcObject = mediaStreamRef.current;
           }
