@@ -397,7 +397,7 @@ export const LandingHomePage: React.FC<LandingHomePageProps> = ({
               </h2>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-16 items-start">
               {/* Numbered Editorial Sequence */}
               <ol className="lg:col-span-5 divide-y divide-stone-200 border-y border-stone-200">
                 {[
@@ -421,7 +421,7 @@ export const LandingHomePage: React.FC<LandingHomePageProps> = ({
                     key={step.num}
                     data-reveal=""
                     style={{ transitionDelay: `${idx * 90}ms` }}
-                    className="nyaya-reveal py-5 flex items-start gap-4"
+                    className="nyaya-reveal py-10 flex items-start gap-4"
                   >
                     <span className="text-sm font-bold text-[#3B5611] pt-0.5 tabular-nums">
                       {step.num}
@@ -678,10 +678,6 @@ export const LandingHomePage: React.FC<LandingHomePageProps> = ({
               </div>
             </div>
 
-            {/* Note on internal admin access without exposing public sign-up */}
-            <p className="text-xs text-[#4A524C]">
-              Internal platform administrators sign in at <a href="/admin" className="underline underline-offset-4 hover:text-[#111512]">/admin</a> using provisioned credentials; public admin registration is disabled.
-            </p>
           </div>
         </section>
 

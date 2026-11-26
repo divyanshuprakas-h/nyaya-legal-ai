@@ -133,7 +133,7 @@ export const LawyerBidsView: React.FC<LawyerBidsViewProps> = ({
                             <span>Scope: {myQuote.scopeOfWork}</span>
                           </div>
                           <div className="text-[#596058]">
-                            Quoted ₹{myQuote.proposedFee.toLocaleString()} &bull; {myQuote.turnaroundDays} day turnaround
+                            Quoted ₹{myQuote.proposedFee.toLocaleString()} &bull; {myQuote.turnaroundDays} {myQuote.turnaroundDays === 1 ? 'day' : 'days'} turnaround
                           </div>
                           {myQuote.exclusions && (
                             <div className="text-[11px] text-[#596058]">Exclusions: {myQuote.exclusions}</div>
