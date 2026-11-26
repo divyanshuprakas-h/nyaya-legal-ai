@@ -2577,3 +2577,1392 @@ app.post('/api/admin/escrow/:caseId/action', authenticate, requireRole('ADMIN'),
       db.prepare('UPDATE escrow_transactions SET status = ?, note = ? WHERE case_id = ?').run(
         newStatus,
         reason.trim(),
+        req.params.caseId
+      );
+      if (newStatus === 'RELEASED') {
+        db.prepare("UPDATE cases SET status = 'COMPLETED' WHERE id = ?").run(req.params.caseId);
+      }
+      recordAuditLog({
+        actorId: req.user.id,
+        actorName: req.user.full_name,
+        actorRole: req.user.role,
+        action: `DEMO_ESCROW_${newStatus}`,
+        targetType: 'ESCROW',
+        targetId: escrow.id,
+        reason: reason.trim(),
+      });
+    })();
+
+    return res.json({ success: true, status: newStatus });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: err.message } });
+  }
+});
+
+app.patch('/api/admin/users/:userId/status', authenticate, requireRole('ADMIN'), requireAdminReauth, (req, res) => {
+  try {
+    const { isDisabled, role, reason } = req.body || {};
+    const targetUser = db.prepare('SELECT id, role, is_disabled FROM users WHERE id = ?').get(req.params.userId);
+    if (!targetUser) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'User not found.' } });
+    }
+    if (targetUser.role === 'ADMIN') {
+      return res.status(403).json({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'Administrator accounts cannot be modified through this endpoint.' },
+      });
+    }
+
+    const nextDisabled = typeof isDisabled === 'boolean' ? (isDisabled ? 1 : 0) : targetUser.is_disabled;
+    let nextRole = targetUser.role;
+    if (role !== undefined) {
+      if (!['CLIENT', 'ADVOCATE', 'STUDENT_INTERN'].includes(role)) {
+        return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid role.' } });
+      }
+      nextRole = role;
+    }
+
+    db.transaction(() => {
+      db.prepare('UPDATE users SET is_disabled = ?, role = ? WHERE id = ?').run(nextDisabled, nextRole, targetUser.id);
+      recordAuditLog({
+        actorId: req.user.id,
+        actorName: req.user.full_name,
+        actorRole: req.user.role,
+        action: nextDisabled ? 'ACCOUNT_DISABLED' : nextRole !== targetUser.role ? 'ROLE_CHANGED' : 'ACCOUNT_ENABLED',
+        targetType: 'USER',
+        targetId: targetUser.id,
+        reason: typeof reason === 'string' && reason.trim() ? reason.trim() : 'Admin security status update.',
+      });
+    })();
+
+    if (nextDisabled === 1 || nextRole !== targetUser.role) {
+      revokeUserSessions(targetUser.id, nextDisabled === 1 ? 'ACCOUNT_DISABLED' : 'ROLE_CHANGED');
+    }
+
+    return res.json({ success: true, userId: targetUser.id, isDisabled: Boolean(nextDisabled), role: nextRole });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: err.message } });
+  }
+});
+
+// Support / Grievance submission endpoint for working footer workflow
+const supportSchema = z.object({
+  name: z.string().min(2).max(100),
+  email: z.string().email(),
+  topic: z.string().min(2).max(60),
+  message: z.string().min(10).max(2000),
+});
+
+app.post('/api/support', (req, res) => {
+  const parsed = supportSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      error: { code: 'VALIDATION_ERROR', message: parsed.error.errors[0]?.message || 'Invalid support submission.' },
+    });
+  }
+  const ticketId = generateId('sup');
+  db.prepare(`
+    INSERT INTO support_requests (id, name, email, topic, message)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(ticketId, parsed.data.name.trim(), parsed.data.email.trim(), parsed.data.topic.trim(), parsed.data.message.trim());
+  return res.status(201).json({ success: true, ticketId, message: 'Recorded in prototype support log.' });
+});
+
+// ==========================================
+// 5. DOCUMENT PARSING, STATUTES & AI COPILOT
+// ==========================================
+
+app.get('/api/statutes', (_req, res) => {
+  return res.json({ success: true, statutes: STATUTES_CATALOG });
+});
+
+function analyzeDocumentLegalSignals(filename, text) {
+  const lower = text.toLowerCase();
+  const flags = [];
+  const statutoryCitations = [];
+
+  // Corrected BNS 2023 mappings: Sec 316 = Criminal Breach of Trust (IPC 405-409); Sec 318 = Cheating (IPC 415-420)
+  if (lower.includes('breach of trust') || lower.includes('misappropriation') || lower.includes('406') || lower.includes('316')) {
+    statutoryCitations.push('BNS Sec 316 (IPC 405–409: Criminal Breach of Trust)');
+    flags.push({
+      type: 'danger',
+      label: 'BNS Sec 316 / IPC 406 Detected',
+      desc: 'Relates to dishonest misappropriation of entrusted property (distinct from initial deception under BNS 318).',
+    });
+  }
+  if (lower.includes('fir') || lower.includes('cheating') || lower.includes('fraud') || lower.includes('420') || lower.includes('318') || lower.includes('dishonestly inducing')) {
+    statutoryCitations.push('BNS Sec 318 (IPC 415–420: Cheating)');
+    flags.push({
+      type: 'danger',
+      label: 'BNS Sec 318 / IPC 420 Detected',
+      desc: 'Allegation of fraudulent deception or dishonest inducement of property from inception.',
+    });
+  }
+  if (lower.includes('intimidat') || lower.includes('threat') || lower.includes('506') || lower.includes('351')) {
+    statutoryCitations.push('BNS Sec 351 (IPC 503/506: Criminal Intimidation)');
+    flags.push({
+      type: 'warning',
+      label: 'BNS Sec 351 / IPC 506 Reference',
+      desc: 'Preserve messages/call records alongside a BSA Section 63 electronic certificate.',
+    });
+  }
+  if (lower.includes('notice') && (lower.includes('police') || lower.includes('investigation') || lower.includes('41a') || lower.includes('35'))) {
+    statutoryCitations.push('BNSS Sec 35 (CrPC 41/41A: Arrest Limits & Notice of Appearance)');
+    flags.push({
+      type: 'info',
+      label: 'BNSS Sec 35 / CrPC 41A Notice',
+      desc: 'For offences up to 7 years, police generally issue a Sec. 35(3) Notice of Appearance unless arrest criteria are recorded in writing.',
+    });
+  }
+  if (lower.includes('cheque') || lower.includes('dishonour') || lower.includes('insufficient funds') || lower.includes('138') || lower.includes('negotiable instruments')) {
+    statutoryCitations.push('NI Act Sections 138 & 142 (Cheque Dishonour)');
+    flags.push({
+      type: 'danger',
+      label: 'NI Act Sec 138 (Cheque Dishonour)',
+      desc: 'Mandatory timeline: 30 days for written demand notice, 15 days from receipt to cure/pay, 1 month to file complaint.',
+    });
+  }
+  if (lower.includes('non-compete') || lower.includes('restraint of trade') || lower.includes('solicit')) {
+    statutoryCitations.push('Indian Contract Act Sec 27 (Restraint of Trade Void)');
+    flags.push({
+      type: 'danger',
+      label: 'Non-Compete Clause (Sec 27 Contract Act)',
+      desc: 'Post-employment non-compete covenants are generally void in India beyond narrow goodwill exceptions.',
+    });
+  }
+  if (lower.includes('indemnif') || lower.includes('hold harmless')) {
+    statutoryCitations.push('Indian Contract Act Sec 124 (Indemnity)');
+    flags.push({
+      type: 'warning',
+      label: 'Indemnity Clause Flagged',
+      desc: 'Review reciprocity, liability caps, and notice requirements with a qualified advocate.',
+    });
+  }
+  if (lower.includes('rera') || lower.includes('builder') || lower.includes('allotment') || lower.includes('possession delay')) {
+    statutoryCitations.push('RERA 2016 Sec 18 (Refund with Interest or Delay Interest)');
+    flags.push({
+      type: 'warning',
+      label: 'RERA Sec 18 Possession Delay',
+      desc: 'Allottees may seek refund with interest/compensation or monthly delay interest under RERA.',
+    });
+  }
+  if (lower.includes('lease') || lower.includes('tenant') || lower.includes('eviction') || lower.includes('landlord')) {
+    statutoryCitations.push('Transfer of Property Act Sec 106 (Lease Termination Notice)');
+    flags.push({
+      type: 'info',
+      label: 'Lease Termination Notice Rules',
+      desc: 'Default statutory notice is 15 days for residential/monthly leases (6 months for agricultural/manufacturing) unless written terms specify otherwise.',
+    });
+  }
+
+  const riskScore =
+    flags.filter((f) => f.type === 'danger').length > 0
+      ? 'High Attention'
+      : flags.filter((f) => f.type === 'warning').length > 0
+        ? 'Moderate Review'
+        : 'Standard Terms';
+
+  const estimatedComplexity = flags.filter((f) => f.type === 'danger').length >= 2 ? 4 : flags.length >= 2 ? 2 : 1;
+
+  let limitationGuidance = 'General civil contract limitation is commonly 3 years from breach/cause of action (Limitation Act 1963), subject to case facts.';
+  if (lower.includes('cheque') || lower.includes('138')) {
+    limitationGuidance = 'Strict NI Act Sec 138/142 timeline: 30 days notice from dishonour memo -> 15 days drawer payment window -> 1 month to file complaint.';
+  } else if (lower.includes('consumer') || lower.includes('deficiency')) {
+    limitationGuidance = 'Consumer Protection Act Sec 69: 2 years from cause of action to file complaint before Consumer Commission.';
+  }
+
+  return {
+    filename,
+    wordCount: text.split(/\s+/).filter(Boolean).length,
+    characterCount: text.length,
+    riskScore,
+    estimatedComplexity,
+    limitationGuidance,
+    statutoryCitations: statutoryCitations.length > 0 ? statutoryCitations : ['Indian Contract Act 1872', 'Limitation Act 1963'],
+    flags:
+      flags.length > 0
+        ? flags
+        : [{ type: 'info', label: 'No High-Risk Keywords Triggered', desc: 'Keyword scanner found no automatic statutory flags; still review terms carefully with counsel.' }],
+    previewSnippet: maskPiiText(text.slice(0, 500) + (text.length > 500 ? '...' : '')),
+  };
+}
+
+function hasValidMagicBytes(file) {
+  const name = (file.originalname || '').toLowerCase();
+  const buf = file.buffer;
+  if (!buf || buf.length === 0) return false;
+  if (name.endsWith('.pdf') || file.mimetype === 'application/pdf') {
+    return buf.subarray(0, 5).toString('ascii') === '%PDF-';
+  }
+  if (
+    name.endsWith('.docx') ||
+    file.mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    return buf[0] === 0x50 && buf[1] === 0x4b; // PK zip signature
+  }
+  return true;
+}
+
+let activeUploadCount = 0;
+const MAX_CONCURRENT_UPLOADS = 4;
+const MAX_EXTRACTED_TEXT_CHARS = 50000;
+
+app.post('/api/upload', authenticate, (req, res) => {
+  if (activeUploadCount >= MAX_CONCURRENT_UPLOADS) {
+    return res.status(429).json({
+      success: false,
+      error: { code: 'UPLOAD_BUSY', message: 'Too many concurrent uploads. Please retry in a moment.' },
+    });
+  }
+  activeUploadCount += 1;
+  upload.fields([
+    { name: 'documents', maxCount: 10 },
+    { name: 'files', maxCount: 10 },
+  ])(req, res, async (uploadErr) => {
+    try {
+      if (uploadErr) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'UPLOAD_REJECTED', message: uploadErr.message || 'Upload validation failed.' },
+        });
+      }
+      const files = [...(req.files?.documents || []), ...(req.files?.files || [])];
+      if (!files || files.length === 0) {
+        return res.status(400).json({ success: false, error: { code: 'NO_FILES', message: 'No files provided.' } });
+      }
+
+      const userId = req.user.id;
+      const processedDocs = [];
+
+      for (const file of files) {
+        if (!hasValidMagicBytes(file)) {
+          return res.status(400).json({
+            success: false,
+            error: {
+              code: 'INVALID_FILE_CONTENT',
+              message: `File "${file.originalname}" does not match the expected format signature.`,
+            },
+          });
+        }
+
+        let extractedText = '';
+        const originalName = file.originalname;
+        const mime = file.mimetype;
+
+        if (mime === 'application/pdf' || originalName.toLowerCase().endsWith('.pdf')) {
+          const parsed = await pdfParse(file.buffer);
+          extractedText = parsed.text || '';
+        } else if (
+          mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+          originalName.toLowerCase().endsWith('.docx')
+        ) {
+          const result = await mammoth.extractRawText({ buffer: file.buffer });
+          extractedText = result.value || '';
+        } else {
+          extractedText = file.buffer.toString('utf-8');
+        }
+
+        if (!extractedText.trim()) {
+          extractedText = `[Uploaded file "${originalName}" contained no extractable text (for scanned PDFs, enter key dates and facts manually).]`;
+        } else if (extractedText.length > MAX_EXTRACTED_TEXT_CHARS) {
+          extractedText = extractedText.slice(0, MAX_EXTRACTED_TEXT_CHARS);
+        }
+
+        const analysis = analyzeDocumentLegalSignals(originalName, extractedText);
+        const docId = generateId('doc');
+
+        db.prepare(`
+          INSERT INTO case_documents (id, case_id, user_id, name, size, mime_type, extracted_text, word_count, risk_score, estimated_complexity, limitation_guidance, statutory_citations, flags, preview_snippet, is_shared)
+          VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        `).run(
+          docId,
+          userId,
+          originalName,
+          file.size,
+          mime,
+          extractedText,
+          analysis.wordCount,
+          analysis.riskScore,
+          analysis.estimatedComplexity,
+          analysis.limitationGuidance,
+          JSON.stringify(analysis.statutoryCitations),
+          JSON.stringify(analysis.flags),
+          analysis.previewSnippet
+        );
+
+        processedDocs.push({
+          id: docId,
+          name: originalName,
+          size: file.size,
+          type: mime,
+          text: extractedText,
+          extractedText,
+          isShared: false,
+          ...analysis,
+        });
+      }
+
+      createNotification(
+        userId,
+        'document',
+        `Saved ${processedDocs.length} private document${processedDocs.length > 1 ? 's' : ''}`,
+        `${processedDocs.map((d) => d.name).join(', ')} — stored privately in My documents (not shared).`
+      );
+      return res.json({ success: true, documents: processedDocs });
+    } catch (error) {
+      logEvent('error', 'UPLOAD_PARSE_ERROR', { message: error?.message });
+      return res.status(500).json({ success: false, error: { code: 'PARSE_ERROR', message: 'Failed to process document.' } });
+    } finally {
+      activeUploadCount = Math.max(0, activeUploadCount - 1);
+    }
+  });
+});
+
+function hasExplicitDocumentIntent(message = '', documents = []) {
+  const q = String(message || '').trim().toLowerCase();
+  if (!q) return documents.length > 0;
+
+  if (documents.some((d) => d?.name && q.includes(String(d.name).toLowerCase()))) {
+    return true;
+  }
+
+  return /\b(attached|uploaded|this document|this file|the document|the file|summarize|summarise|summary|review the|analyze the|analyse the|read the|extract from|what does it say)\b/i.test(
+    q
+  );
+}
+
+function selectReferencedDocuments(message = '', documents = [], useDocuments) {
+  if (!Array.isArray(documents) || documents.length === 0) return [];
+  if (useDocuments === true) return documents;
+  if (useDocuments === false) {
+    return !String(message || '').trim() ? documents : [];
+  }
+  return hasExplicitDocumentIntent(message, documents) ? documents : [];
+}
+
+function buildDocumentContext(activeDocuments = []) {
+  if (!Array.isArray(activeDocuments) || activeDocuments.length === 0) return '';
+  return (
+    `\n\n=== SELECTED ATTACHED DOCUMENTS (USER-APPROVED FOR THIS QUESTION) ===\n` +
+    activeDocuments
+      .map(
+        (d, i) =>
+          `[Document ${i + 1}: ${d.name} | Risk: ${d.riskScore || 'Not detected'} | Citations: ${
+            Array.isArray(d.statutoryCitations) && d.statutoryCitations.length > 0
+              ? d.statutoryCitations.join(', ')
+              : 'Not detected'
+          }]\n${(d.extractedText || d.text || '').slice(0, 6000)}`
+      )
+      .join('\n\n') +
+    `\n====================================================================\n`
+  );
+}
+
+function dedupePriorHistory(history = [], currentMessage = '') {
+  if (!Array.isArray(history)) return [];
+  const trimmedCurrent = String(currentMessage || '').trim();
+  const filtered = history.filter(
+    (h) =>
+      h &&
+      typeof h.content === 'string' &&
+      h.content.trim().length > 0 &&
+      !(h.role === 'assistant' && h.content.includes('Your draft stays private until you choose to share it.'))
+  );
+  // Prevent the current message from being sent both in history and as the active prompt
+  if (
+    filtered.length > 0 &&
+    trimmedCurrent &&
+    filtered[filtered.length - 1].role === 'user' &&
+    filtered[filtered.length - 1].content.trim() === trimmedCurrent
+  ) {
+    return filtered.slice(0, -1);
+  }
+  return filtered;
+}
+
+function buildNyayaSystemPrompt({ caseSummary, attachedDocNames = [] } = {}) {
+  const summaryLines = [];
+  if (caseSummary && typeof caseSummary === 'object') {
+    if (caseSummary.whatHappened) summaryLines.push(`- What happened: ${caseSummary.whatHappened}`);
+    if (caseSummary.datesAndLocation) summaryLines.push(`- Dates & location: ${caseSummary.datesAndLocation}`);
+    if (caseSummary.peopleOrOrgs) summaryLines.push(`- People/organizations: ${caseSummary.peopleOrOrgs}`);
+    if (caseSummary.noticesAmountsRefs) summaryLines.push(`- Notices/amounts/refs: ${caseSummary.noticesAmountsRefs}`);
+    if (caseSummary.stepsTaken) summaryLines.push(`- Steps already taken: ${caseSummary.stepsTaken}`);
+    if (caseSummary.clientGoal) summaryLines.push(`- Client goal: ${caseSummary.clientGoal}`);
+  }
+  const summaryBlock =
+    summaryLines.length > 0
+      ? `\n\nConfirmed Case Summary (do not ask again for facts already listed here):\n${summaryLines.join('\n')}`
+      : '';
+
+  const docsAwareness =
+    Array.isArray(attachedDocNames) && attachedDocNames.length > 0
+      ? `\n\nCurrently attached private files (not included for analysis unless the user asks about them): ${attachedDocNames.join(', ')}. If relevant at the end of a substantive answer, offer to check one of these uploaded files instead of asking the user to upload another.`
+      : `\n\nIf you give a substantive answer, end with one short, natural reminder that the user can upload a relevant document (such as a notice, challan, receipt, or agreement) if they want help checking its details.`;
+
+  return `You are "NYAYA AI Assistant", a calm, attentive educational legal-information assistant for Indian law.
+Conversation & Accuracy Rules:
+- If the user sends a greeting (such as "hello" or "hi"), reply briefly and warmly (e.g., asking what happened or how you can help). Do not send a legal checklist or assume a case has started.
+- Always use the full relevant conversation history and confirmed case summary. Answer follow-ups (e.g. "What should I do?") in the context of the situation already shared—never repeat the full previous answer or ask again for facts already given.
+- If the user repeats a question, acknowledge it and add new, practical detail or ask one focused clarifying question rather than repeating the same reply.
+- Answer the user's latest question first in plain, conversational language. Avoid robotic phrases like "I noted your situation" or repetitive intake checklists.
+- Preserve exact names, dates, places, amounts, notices, and actions already taken. Never invent missing facts, statutes, fine amounts, offences, or appeal deadlines.
+- Ask at most ONE concise follow-up question when a key detail is genuinely missing.
+- Do NOT append a general legal-information disclaimer to every message (the app shows the reminder at session open and explicit finish). Include urgent safety guidance (such as Police 112 or immediate advocate help) only when the user describes an immediate arrest threat, emergency, or imminent deadline.
+- Never pretend to be a human, lawyer, or Bar Council advocate, and never promise case outcomes.
+- When citing Indian criminal law effective 1 July 2024, distinguish BNS 2023 Sec. 316 (Criminal Breach of Trust, formerly IPC 405–409) from Sec. 318 (Cheating, formerly IPC 415–420), and cite BNSS 2023 (Secs. 35, 173, 482) and BSA 2023 (Sec. 63) accurately.
+- Clearly distinguish Bar Council Enrolled Advocates (advice, drafting, representation) from Law Student Interns (capped at INR 999 for supervised preliminary academic research memos only).${summaryBlock}${docsAwareness}`;
+}
+
+app.post('/api/chat', authenticate, async (req, res) => {
+  try {
+    const {
+      message = '',
+      history = [],
+      documents = [],
+      useDocuments,
+      caseSummary,
+      attachedDocNames = [],
+      provider = 'gemini',
+    } = req.body || {};
+
+    if (!String(message || '').trim() && (!documents || documents.length === 0)) {
+      return res.status(400).json({ error: 'Please provide a message or upload documents.' });
+    }
+
+    // Never accept or trust API keys from the browser; use server configuration only
+    const activeGeminiKey = dynamicConfig.geminiKey || process.env.GEMINI_API_KEY;
+    const activeOpenAIKey = dynamicConfig.openaiKey || process.env.OPENAI_API_KEY;
+
+    const priorHistory = dedupePriorHistory(history, message);
+    const activeDocuments = selectReferencedDocuments(message, documents, useDocuments);
+    const docContext = buildDocumentContext(activeDocuments);
+    const resolvedDocNames =
+      Array.isArray(attachedDocNames) && attachedDocNames.length > 0
+        ? attachedDocNames
+        : documents.map((d) => d?.name).filter(Boolean);
+    let externalProviderFailed = false;
+
+    const systemPrompt = buildNyayaSystemPrompt({
+      caseSummary,
+      attachedDocNames: resolvedDocNames,
+    });
+
+    const preferredProvider =
+      provider ||
+      (process.env.AI_PROVIDER === 'openai' || process.env.AI_PROVIDER === 'gemini'
+        ? process.env.AI_PROVIDER
+        : 'gemini');
+
+    const tryGeminiFirst =
+      (preferredProvider === 'gemini' && activeGeminiKey) ||
+      (!activeOpenAIKey && activeGeminiKey);
+    const tryOpenAIFirst =
+      (preferredProvider === 'openai' && activeOpenAIKey) ||
+      (!activeGeminiKey && activeOpenAIKey);
+
+    if (tryGeminiFirst && activeGeminiKey) {
+      try {
+        const genAI = new GoogleGenerativeAI(activeGeminiKey);
+        const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash', systemInstruction: systemPrompt });
+        const chat = model.startChat({
+          history: priorHistory.slice(-16).map((h) => ({ role: h.role === 'user' ? 'user' : 'model', parts: [{ text: h.content }] })),
+        });
+        const result = await chat.sendMessage(`${docContext ? docContext + '\n' : ''}${message}`);
+        return res.json({ reply: result.response.text(), provider: 'gemini', status: 'success', isAiGenerated: true });
+      } catch (err) {
+        externalProviderFailed = true;
+        console.warn('Gemini fallback:', err.message);
+      }
+    }
+
+    if ((tryOpenAIFirst || (preferredProvider === 'gemini' && externalProviderFailed)) && activeOpenAIKey) {
+      try {
+        const openai = new OpenAI({ apiKey: activeOpenAIKey });
+        const completion = await openai.chat.completions.create({
+          model: 'gpt-4o-mini',
+          messages: [
+            { role: 'system', content: systemPrompt },
+            ...priorHistory.slice(-16).map((h) => ({ role: h.role, content: h.content })),
+            { role: 'user', content: `${docContext ? docContext + '\n' : ''}${message}` },
+          ],
+        });
+        return res.json({ reply: completion.choices[0].message.content, provider: 'openai', status: 'success', isAiGenerated: true });
+      } catch (err) {
+        externalProviderFailed = true;
+        console.warn('OpenAI fallback:', err.message);
+      }
+    }
+
+    return res.json({
+      reply: generateNyayaLegalResponse(message, activeDocuments, {
+        externalProviderUnavailable: externalProviderFailed,
+        hasUnselectedDocs: documents.length > 0 && activeDocuments.length === 0,
+        history: priorHistory,
+        caseSummary,
+        attachedDocNames: resolvedDocNames,
+      }),
+      provider: 'nyaya-local-guide',
+      isFallback: true,
+      status: 'success',
+      isAiGenerated: true,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to process legal inquiry.' });
+  }
+});
+
+const chatStreamSchema = z.object({
+  message: z.string().max(6000, 'Message is too long (max 6000 characters).').optional().default(''),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().max(4000),
+      })
+    )
+    .max(24)
+    .optional()
+    .default([]),
+  documents: z
+    .array(
+      z.object({
+        name: z.string().max(200),
+        extractedText: z.string().max(12000).optional(),
+        text: z.string().max(12000).optional(),
+        riskScore: z.string().max(60).optional(),
+        statutoryCitations: z.array(z.string().max(160)).max(20).optional(),
+      })
+    )
+    .max(5)
+    .optional()
+    .default([]),
+  provider: z.enum(['gemini', 'openai']).optional().default('gemini'),
+  allowLocalFallback: z.boolean().optional().default(true),
+  useDocuments: z.boolean().optional(),
+  caseSummary: z.record(z.string().max(4000)).optional(),
+  attachedDocNames: z.array(z.string().max(200)).max(10).optional().default([]),
+});
+
+const chatLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, error: { code: 'RATE_LIMITED', message: 'Too many AI requests. Please pause briefly and try again.' } },
+});
+
+app.post('/api/chat/stream', authenticate, chatLimiter, async (req, res) => {
+  const parsed = chatStreamSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      error: { code: 'VALIDATION_ERROR', message: parsed.error.errors[0]?.message || 'Invalid chat request.' },
+    });
+  }
+
+  const { message, history, documents, provider, allowLocalFallback, useDocuments, caseSummary, attachedDocNames } = parsed.data;
+  if (!message.trim() && documents.length === 0) {
+    return res.status(400).json({
+      success: false,
+      error: { code: 'VALIDATION_ERROR', message: 'Please enter a message or attach a document.' },
+    });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const abortController = new AbortController();
+  let clientClosed = false;
+  req.on('close', () => {
+    clientClosed = true;
+    abortController.abort();
+  });
+
+  const sendEvent = (event, data) => {
+    if (clientClosed) return;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  const activeGeminiKey = dynamicConfig.geminiKey || process.env.GEMINI_API_KEY;
+  const activeOpenAIKey = dynamicConfig.openaiKey || process.env.OPENAI_API_KEY;
+
+  const priorHistory = dedupePriorHistory(history, message);
+  const activeDocuments = selectReferencedDocuments(message, documents, useDocuments);
+  const docContext = buildDocumentContext(activeDocuments);
+  const resolvedDocNames =
+    attachedDocNames.length > 0 ? attachedDocNames : documents.map((d) => d?.name).filter(Boolean);
+
+  const systemPrompt = buildNyayaSystemPrompt({
+    caseSummary,
+    attachedDocNames: resolvedDocNames,
+  });
+
+  const preferredProvider =
+    provider ||
+    (process.env.AI_PROVIDER === 'openai' || process.env.AI_PROVIDER === 'gemini'
+      ? process.env.AI_PROVIDER
+      : 'gemini');
+
+  const tryGemini =
+    (preferredProvider === 'gemini' && activeGeminiKey) ||
+    (!activeOpenAIKey && activeGeminiKey);
+  const tryOpenAI =
+    (preferredProvider === 'openai' && activeOpenAIKey) ||
+    (!activeGeminiKey && activeOpenAIKey);
+
+  let providerFailed = false;
+
+  try {
+    if (tryGemini && activeGeminiKey) {
+      try {
+        sendEvent('meta', { provider: 'gemini', isFallback: false, externalProviderUsed: true });
+        const genAI = new GoogleGenerativeAI(activeGeminiKey);
+        const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash', systemInstruction: systemPrompt });
+        const chat = model.startChat({
+          history: priorHistory.slice(-16).map((h) => ({
+            role: h.role === 'user' ? 'user' : 'model',
+            parts: [{ text: h.content }],
+          })),
+        });
+        const streamRes = await chat.sendMessageStream(`${docContext ? docContext + '\n' : ''}${message}`);
+        for await (const chunk of streamRes.stream) {
+          if (clientClosed) break;
+          const text = chunk.text();
+          if (text) sendEvent('chunk', { text });
+        }
+        sendEvent('done', { provider: 'gemini', isFallback: false });
+        return res.end();
+      } catch (err) {
+        providerFailed = true;
+        if (clientClosed) return res.end();
+        if (!allowLocalFallback && !activeOpenAIKey) {
+          sendEvent('error', { code: 'PROVIDER_UNAVAILABLE', message: 'Configured Gemini service failed or is unavailable. Please check your server API key configuration.' });
+          return res.end();
+        }
+      }
+    }
+
+    if ((tryOpenAI || (providerFailed && activeOpenAIKey)) && activeOpenAIKey) {
+      try {
+        sendEvent('meta', { provider: 'openai', isFallback: false, externalProviderUsed: true });
+        const openai = new OpenAI({ apiKey: activeOpenAIKey });
+        const stream = await openai.chat.completions.create(
+          {
+            model: 'gpt-4o-mini',
+            stream: true,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              ...priorHistory.slice(-16).map((h) => ({ role: h.role, content: h.content })),
+              { role: 'user', content: `${docContext ? docContext + '\n' : ''}${message}` },
+            ],
+          },
+          { signal: abortController.signal }
+        );
+        for await (const part of stream) {
+          if (clientClosed) break;
+          const text = part.choices?.[0]?.delta?.content || '';
+          if (text) sendEvent('chunk', { text });
+        }
+        sendEvent('done', { provider: 'openai', isFallback: false });
+        return res.end();
+      } catch (err) {
+        providerFailed = true;
+        if (clientClosed) return res.end();
+        if (!allowLocalFallback) {
+          sendEvent('error', { code: 'PROVIDER_UNAVAILABLE', message: 'Configured OpenAI service failed or is unavailable. Please check your server API key configuration.' });
+          return res.end();
+        }
+      }
+    }
+
+    // Stream NYAYA local educational guide when no external provider key is configured or fallback is permitted
+    const configuredExternally = Boolean(activeGeminiKey || activeOpenAIKey);
+    if (!allowLocalFallback) {
+      sendEvent('error', {
+        code: 'PROVIDER_NOT_CONFIGURED',
+        message: 'No external AI provider key is configured on the server.',
+      });
+      return res.end();
+    }
+    sendEvent('meta', {
+      provider: 'nyaya-local-guide',
+      isFallback: true,
+      fallbackReason: providerFailed ? 'provider_error' : 'no_provider_configured',
+      externalProviderUsed: false,
+    });
+
+    const fullReply = generateNyayaLegalResponse(message, activeDocuments, {
+      externalProviderUnavailable: providerFailed || configuredExternally,
+      hasUnselectedDocs: documents.length > 0 && activeDocuments.length === 0,
+      history: priorHistory,
+      caseSummary,
+      attachedDocNames: resolvedDocNames,
+    });
+    const words = fullReply.split(/(\s+)/);
+    const batchSize = 4;
+    for (let i = 0; i < words.length; i += batchSize) {
+      if (clientClosed) break;
+      const chunkText = words.slice(i, i + batchSize).join('');
+      sendEvent('chunk', { text: chunkText });
+      await new Promise((r) => setTimeout(r, 18));
+    }
+    sendEvent('done', { provider: 'nyaya-local-guide', isFallback: configuredExternally });
+    return res.end();
+  } catch {
+    if (!clientClosed) {
+      sendEvent('error', { code: 'STREAM_ERROR', message: 'Unable to complete response stream.' });
+    }
+    return res.end();
+  }
+});
+
+// Private Client Drafts & Transcripts Persistence (CLIENT-only, strict user_id ownership)
+const clientDraftSchema = z.object({
+  title: z.string().max(250),
+  category: z.string().max(100),
+  jurisdiction: z.string().max(120),
+  incidentDate: z.string().max(40).optional().default(''),
+  urgency: z.enum(['STANDARD', 'TIME_SENSITIVE']).optional().default('STANDARD'),
+  summary: z.string().max(20000).optional().default(''),
+  caseNotes: z.string().max(20000).optional().default(''),
+  piiRedacted: z.boolean().optional().default(true),
+  recipientMode: z.enum(['SELECTED', 'ALL_ELIGIBLE']).optional().default('SELECTED'),
+  selectedAdvocateIds: z.array(z.string().max(100)).max(50).optional().default([]),
+  transcript: z
+    .array(
+      z.object({
+        id: z.string().max(100),
+        speaker: z.enum(['Client', 'NYAYA Assistant']),
+        text: z.string().max(10000),
+        timestamp: z.string().max(40),
+        mode: z.enum(['voice', 'write-listen', 'text']),
+        edited: z.boolean().optional(),
+      })
+    )
+    .max(200)
+    .optional()
+    .default([]),
+  structuredSummary: z.record(z.string().max(4000)).optional().default({}),
+});
+
+app.get('/api/client/drafts', authenticate, requireRole('CLIENT'), (req, res) => {
+  try {
+    const rows = db
+      .prepare('SELECT * FROM client_drafts WHERE user_id = ? ORDER BY updated_at DESC LIMIT 20')
+      .all(req.user.id);
+    return res.json({
+      success: true,
+      drafts: rows.map((r) => ({
+        id: r.id,
+        title: r.title,
+        category: r.category,
+        jurisdiction: r.jurisdiction,
+        incidentDate: r.incident_date || '',
+        urgency: r.urgency === 'TIME_SENSITIVE' ? 'TIME_SENSITIVE' : 'STANDARD',
+        summary: r.summary,
+        caseNotes: r.case_notes,
+        piiRedacted: Boolean(r.pii_redacted),
+        recipientMode: r.recipient_mode === 'ALL_ELIGIBLE' ? 'ALL_ELIGIBLE' : 'SELECTED',
+        selectedAdvocateIds: JSON.parse(r.selected_advocate_ids || '[]'),
+        transcript: JSON.parse(r.transcript || '[]'),
+        structuredSummary: JSON.parse(r.structured_summary || '{}'),
+        updatedAt: r.updated_at,
+      })),
+    });
+  } catch {
+    return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to load private drafts.' } });
+  }
+});
+
+app.put('/api/client/drafts/:id', authenticate, requireRole('CLIENT'), (req, res) => {
+  try {
+    const draftId = String(req.params.id || '').trim();
+    if (!draftId || draftId.length > 100) {
+      return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid draft ID.' } });
+    }
+    const parsed = clientDraftSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: parsed.error.errors[0]?.message || 'Invalid draft data.' },
+      });
+    }
+
+    const existing = db.prepare('SELECT user_id FROM client_drafts WHERE id = ?').get(draftId);
+    if (existing && existing.user_id !== req.user.id) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Draft not found.' } });
+    }
+
+    const d = parsed.data;
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO client_drafts (
+        id, user_id, title, category, jurisdiction, incident_date, urgency,
+        summary, case_notes, pii_redacted, recipient_mode, selected_advocate_ids, transcript, structured_summary, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        category = excluded.category,
+        jurisdiction = excluded.jurisdiction,
+        incident_date = excluded.incident_date,
+        urgency = excluded.urgency,
+        summary = excluded.summary,
+        case_notes = excluded.case_notes,
+        pii_redacted = excluded.pii_redacted,
+        recipient_mode = excluded.recipient_mode,
+        selected_advocate_ids = excluded.selected_advocate_ids,
+        transcript = excluded.transcript,
+        structured_summary = excluded.structured_summary,
+        updated_at = excluded.updated_at
+    `).run(
+      draftId,
+      req.user.id,
+      d.title,
+      d.category,
+      d.jurisdiction,
+      d.incidentDate || '',
+      d.urgency,
+      d.summary,
+      d.caseNotes,
+      d.piiRedacted ? 1 : 0,
+      d.recipientMode,
+      JSON.stringify(d.selectedAdvocateIds),
+      JSON.stringify(d.transcript),
+      JSON.stringify(d.structuredSummary || {}),
+      nowIso
+    );
+
+    return res.json({ success: true, id: draftId, updatedAt: nowIso });
+  } catch {
+    return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to save draft.' } });
+  }
+});
+
+app.delete('/api/client/drafts/:id', authenticate, requireRole('CLIENT'), (req, res) => {
+  try {
+    const existing = db.prepare('SELECT user_id FROM client_drafts WHERE id = ?').get(req.params.id);
+    if (!existing || existing.user_id !== req.user.id) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Draft not found.' } });
+    }
+    db.prepare('DELETE FROM client_drafts WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
+    return res.json({ success: true });
+  } catch {
+    return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to delete draft.' } });
+  }
+});
+
+app.post('/api/config', authenticate, requireRole('ADMIN'), requireAdminReauth, (req, res) => {
+  const { geminiKey, openaiKey } = req.body;
+  if (geminiKey !== undefined) dynamicConfig.geminiKey = geminiKey;
+  if (openaiKey !== undefined) dynamicConfig.openaiKey = openaiKey;
+  return res.json({ success: true, hasGemini: !!dynamicConfig.geminiKey, hasOpenAI: !!dynamicConfig.openaiKey });
+});
+
+app.get('/api/config', (_req, res) => {
+  return res.json({
+    hasGemini: !!(dynamicConfig.geminiKey || process.env.GEMINI_API_KEY),
+    hasOpenAI: !!(dynamicConfig.openaiKey || process.env.OPENAI_API_KEY),
+  });
+});
+
+const audioTranscribeUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = /^(audio\/(webm|ogg|wav|mpeg|mp4|x-m4a|aac)|application\/octet-stream)$/i;
+    if (allowed.test(file.mimetype || '')) return cb(null, true);
+    return cb(new Error('Unsupported audio format.'));
+  },
+});
+
+app.post('/api/transcribe', authenticate, chatLimiter, (req, res) => {
+  audioTranscribeUpload.single('audio')(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_AUDIO', message: uploadErr.message || 'Audio upload rejected.' },
+      });
+    }
+    if (!req.file || !req.file.buffer || req.file.buffer.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'MISSING_AUDIO', message: 'No audio recording was received.' },
+      });
+    }
+
+    const lang = req.body?.lang === 'hi-IN' ? 'hi-IN' : 'en-IN';
+    const activeGeminiKey = dynamicConfig.geminiKey || process.env.GEMINI_API_KEY;
+    const activeOpenAIKey = dynamicConfig.openaiKey || process.env.OPENAI_API_KEY;
+
+    if (activeOpenAIKey) {
+      try {
+        const openai = new OpenAI({ apiKey: activeOpenAIKey });
+        const ext = (req.file.mimetype || '').includes('mp4') ? 'm4a' : 'webm';
+        const fileObj = new File([req.file.buffer], `speech.${ext}`, {
+          type: req.file.mimetype || 'audio/webm',
+        });
+        const result = await openai.audio.transcriptions.create({
+          file: fileObj,
+          model: 'whisper-1',
+          language: lang.startsWith('hi') ? 'hi' : 'en',
+        });
+        return res.json({
+          success: true,
+          transcript: String(result.text || '').trim(),
+          provider: 'openai',
+        });
+      } catch (err) {
+        console.warn('OpenAI transcription fallback:', err.message);
+      }
+    }
+
+    if (activeGeminiKey) {
+      try {
+        const genAI = new GoogleGenerativeAI(activeGeminiKey);
+        const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+        const result = await model.generateContent([
+          {
+            inlineData: {
+              mimeType: req.file.mimetype || 'audio/webm',
+              data: req.file.buffer.toString('base64'),
+            },
+          },
+          {
+            text: `Transcribe this ${lang === 'hi-IN' ? 'Hindi (India)' : 'English (India)'} speech verbatim. Preserve all names, dates, numbers, amounts, and legal terms exactly as spoken without paraphrasing. Return only the transcript text.`,
+          },
+        ]);
+        return res.json({
+          success: true,
+          transcript: String(result.response.text() || '').trim(),
+          provider: 'gemini',
+        });
+      } catch (err) {
+        console.warn('Gemini transcription fallback:', err.message);
+      }
+    }
+
+    return res.status(503).json({
+      success: false,
+      error: {
+        code: 'TRANSCRIPTION_UNAVAILABLE',
+        message: 'Server-side speech transcription is not configured. Please use browser speech recognition or type your message.',
+      },
+    });
+  });
+});
+
+function formatDocumentSummary(doc) {
+  const rawText = String(doc?.extractedText || doc?.text || '').trim();
+  const computedWords = rawText ? rawText.split(/\s+/).filter(Boolean).length : 0;
+  const wordCount = typeof doc?.wordCount === 'number' && Number.isFinite(doc.wordCount)
+    ? doc.wordCount
+    : computedWords;
+  const citations =
+    Array.isArray(doc?.statutoryCitations) && doc.statutoryCitations.length > 0
+      ? doc.statutoryCitations.join(', ')
+      : 'Not detected';
+  const attentionLevel = doc?.riskScore ? String(doc.riskScore) : 'Not detected';
+
+  const lines = [
+    `Document Summary for "${doc?.name || 'Attached document'}" (${wordCount} extracted words):`,
+    '',
+    `1. Detected Statutes / Provisions: ${citations}`,
+    `2. Attention Level: ${attentionLevel}`,
+  ];
+
+  if (typeof doc?.estimatedComplexity === 'number' && Number.isFinite(doc.estimatedComplexity)) {
+    lines.push(`3. Estimated Complexity: ${doc.estimatedComplexity}/4`);
+  }
+  if (doc?.limitationGuidance) {
+    lines.push(`4. Statutory Timeline Note: ${doc.limitationGuidance}`);
+  }
+  if (rawText) {
+    const excerpt = rawText.length > 420 ? `${rawText.slice(0, 420).trim()}...` : rawText;
+    lines.push('', `Extracted text preview:`, `"${excerpt}"`);
+  } else {
+    lines.push('', 'No readable text was extracted from this file.');
+  }
+
+  return lines.join('\n');
+}
+
+function isGreetingMessage(msg = '') {
+  return /^(hi+|hello+|hey+|namaste|good\s*(morning|afternoon|evening)|hlo)[!.,?\s]*$/i.test(
+    String(msg || '').trim()
+  );
+}
+
+function normalizeQuestionText(msg = '') {
+  return String(msg || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildDocumentReminder(attachedDocNames = []) {
+  if (Array.isArray(attachedDocNames) && attachedDocNames.length > 0) {
+    return `I can also look at ${attachedDocNames[0]} that you uploaded if you want me to check its details.`;
+  }
+  return `If you have a relevant notice, challan, or receipt, you can upload it anytime and I can help check its dates and details.`;
+}
+
+function generateNyayaLegalResponse(userMessage = '', documents = [], options = {}) {
+  const trimmedMessage = String(userMessage || '').trim();
+  const query = trimmedMessage.toLowerCase();
+  const hasDocs = Array.isArray(documents) && documents.length > 0;
+  const history = Array.isArray(options.history) ? options.history : [];
+  const attachedDocNames = Array.isArray(options.attachedDocNames) ? options.attachedDocNames : [];
+  const summary = options.caseSummary && typeof options.caseSummary === 'object' ? options.caseSummary : {};
+
+  const priorUserMsgs = history
+    .filter((h) => h && h.role === 'user' && typeof h.content === 'string')
+    .map((h) => h.content.trim())
+    .filter(Boolean);
+  const priorAssistantMsgs = history
+    .filter((h) => h && h.role === 'assistant' && typeof h.content === 'string')
+    .map((h) => h.content.trim())
+    .filter(Boolean);
+
+  const priorUserText = priorUserMsgs.join(' ').trim();
+  const summaryContext = [
+    summary.whatHappened,
+    summary.datesAndLocation,
+    summary.noticesAmountsRefs,
+    summary.stepsTaken,
+    summary.clientGoal,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const combinedContext = `${priorUserText} ${summaryContext} ${trimmedMessage}`.toLowerCase();
+
+  // 0. Greetings: respond briefly and warmly without a legal intake checklist
+  if (trimmedMessage && isGreetingMessage(trimmedMessage) && !hasDocs) {
+    if (attachedDocNames.length > 0) {
+      return `Hi! I'm here. Tell me what happened, or ask me about ${attachedDocNames[0]} whenever you're ready.`;
+    }
+    return `Hi! I'm here. Tell me what happened, or ask me about your case. You can upload a relevant document whenever you're ready.`;
+  }
+
+  // Track details already shared so we don't ask for them again
+  const hasLocation = /\b(delhi|new delhi|mumbai|bengaluru|bangalore|chennai|hyderabad|kolkata|pune|jaipur|lucknow|chandigarh|noida|gurgaon|gurugram|india|state|city|highway|expressway)\b/i.test(
+    combinedContext
+  );
+  const hasDate = /\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|yesterday|today|last week|last month|\d+\s+days?\s+ago)\b/i.test(
+    combinedContext
+  );
+  const hasNoticeOrRef = /\b(challan|notice|fir|receipt|order|memo|reference|number|no\.|id)\b/i.test(
+    combinedContext
+  );
+
+  const normalizedCurrent = normalizeQuestionText(trimmedMessage);
+  const isRepeatedQuestion =
+    normalizedCurrent.length > 0 &&
+    priorUserMsgs.some((m) => normalizeQuestionText(m) === normalizedCurrent);
+
+  const isFollowUp =
+    /\b(what should i do|what next|what can i do|how do i|how to|now what|next step|next steps|contest|challenge|appeal|pay|ignore|more detail|explain more)\b/i.test(
+      query
+    ) &&
+    (priorUserText.length > 0 || summaryContext.length > 0);
+
+  const effectiveQuery = isFollowUp || isRepeatedQuestion ? combinedContext : query;
+  const docReminder = buildDocumentReminder(attachedDocNames);
+
+  // 1. Document summary ONLY when explicitly requested or message is empty with selected docs
+  if (hasDocs && (!trimmedMessage || hasExplicitDocumentIntent(trimmedMessage, documents))) {
+    const summaries = documents.map((doc) => formatDocumentSummary(doc)).join('\n\n---\n\n');
+    const anyEmpty = documents.every((d) => !String(d?.extractedText || d?.text || '').trim());
+    if (anyEmpty) {
+      return `I could not read any extracted text from the selected file(s), so I cannot summarize their contents. You can share the key details from the document in your own words, or re-upload a clearer text/PDF/DOCX copy.`;
+    }
+    return `${summaries}
+
+If you would like to ask a specific question about this document, go ahead — or open "Review & share case" when you are ready to consult an advocate.`;
+  }
+
+  // 2. Traffic fine / e-challan
+  if (
+    effectiveQuery.includes('traffic') ||
+    effectiveQuery.includes('challan') ||
+    effectiveQuery.includes('fined') ||
+    effectiveQuery.includes('violation') ||
+    effectiveQuery.includes('speeding') ||
+    effectiveQuery.includes('helmet') ||
+    effectiveQuery.includes('red light')
+  ) {
+    const alreadyGaveChallanSteps = priorAssistantMsgs.some((a) =>
+      a.toLowerCase().includes('parivahan e-challan')
+    );
+
+    if (alreadyGaveChallanSteps && (isRepeatedQuestion || isFollowUp)) {
+      const focusedQ = !hasNoticeOrRef
+        ? 'Could you share whether you have a challan number or SMS/photo notice yet?'
+        : !hasDate || !hasLocation
+          ? 'Which city or state issued the challan, and what date is listed on it?'
+          : 'Have you already checked the challan photo online, or has it moved to a Virtual Court notice?';
+
+      return `To narrow down the exact next step for your disputed traffic fine: first check whether the challan is still at the regular e-Challan grievance stage or has already been forwarded to a Virtual Court. If it is at the e-Challan stage, submitting a photo/GPS/toll-receipt mismatch on your state traffic portal is usually the quickest route; if a Virtual Court summons is listed, you can contest it there rather than paying online.
+
+${focusedQ}
+
+${docReminder}`;
+    }
+
+    const followUp = !hasNoticeOrRef
+      ? 'Do you have the challan number or an SMS/photo of the notice, and does it show the date and place of the alleged violation?'
+      : !hasDate || !hasLocation
+        ? 'Which city or state issued it, and what date is shown on the challan?'
+        : 'Are you looking to dispute it on the portal, or has a Virtual Court notice already been generated?';
+
+    return `If you were fined for a traffic violation you believe you did not commit, do not ignore the challan — an unpaid challan can be forwarded to a Virtual Court or Magistrate court over time.
+
+Here are practical steps you can take:
+1. Check the challan details (vehicle number, date, time, location, and any camera photo) on your state traffic police or Parivahan e-Challan portal.
+2. Save proof showing you were elsewhere or did not commit the violation (dashcam clips, GPS timeline, FASTag/toll receipts, or photos).
+3. Raise a grievance on the state e-Challan portal if there is a clear mismatch, or contest it before the designated Traffic/Virtual Court if listed. Because fine amounts and portals vary by state, check the exact section on your challan or speak with a local advocate before any listed court date.
+
+${followUp}
+
+${docReminder}`;
+  }
+
+  // 3. Police notice / FIR / arrest
+  if (
+    effectiveQuery.includes('fir') ||
+    effectiveQuery.includes('police') ||
+    effectiveQuery.includes('arrest') ||
+    effectiveQuery.includes('41a') ||
+    effectiveQuery.includes('summon')
+  ) {
+    const alreadyGavePoliceSteps = priorAssistantMsgs.some((a) =>
+      a.toLowerCase().includes('bnss 2023')
+    );
+    const urgentLine =
+      /\b(arrest|detain|today|tomorrow|urgent|raid|custody|tonight)\b/i.test(effectiveQuery)
+        ? '\n\nIf you face immediate detention or an urgent police summons, contact a qualified criminal advocate directly right away (or dial 112 in an emergency).'
+        : '';
+
+    if (alreadyGavePoliceSteps && (isRepeatedQuestion || isFollowUp)) {
+      return `Building on what you shared: the most helpful immediate step is to keep a copy of any written notice, note the police station and investigating officer's name, and avoid missing any appearance date without consulting a criminal advocate first.${urgentLine}
+
+Has a formal notice or FIR copy been shared with you yet, or is this still an informal call?
+
+${docReminder}`;
+    }
+
+    const followUp = !hasNoticeOrRef
+      ? 'Have you received a written notice (such as a Sec. 35(3) BNSS notice) or a copy of the FIR, and what date is mentioned on it?'
+      : 'What stage is the matter at right now — inquiry, notice to appear, or already listed before a court?';
+
+    return `For police notices or FIR-related matters under BNSS 2023:
+- For offences punishable up to 7 years, police generally issue a Section 35(3) BNSS Notice of Appearance (formerly CrPC 41A) instead of routine arrest, and must record written reasons if arrest is necessary.
+- You are entitled to a free copy of a recorded FIR (Section 173 BNSS).
+- Where arrest is apprehended in a non-bailable offence, an advocate can apply for anticipatory bail before the Sessions Court or High Court under Section 482 BNSS.${urgentLine}
+
+${followUp}
+
+${docReminder}`;
+  }
+
+  // 4. Criminal breach of trust / cheating (BNS 316 / 318)
+  if (
+    effectiveQuery.includes('316') ||
+    effectiveQuery.includes('318') ||
+    effectiveQuery.includes('420') ||
+    effectiveQuery.includes('406') ||
+    effectiveQuery.includes('cheat') ||
+    effectiveQuery.includes('trust') ||
+    effectiveQuery.includes('fraud') ||
+    effectiveQuery.includes('scam')
+  ) {
+    const followUp = !hasDate
+      ? 'When did this transaction happen, and do you have written messages or bank transfer proofs?'
+      : 'Have you already reported this to the bank, cyber portal (1930), or police?';
+
+    return `Under the Bharatiya Nyaya Sanhita (BNS) 2023, financial deception or misappropriation is commonly examined under two distinct provisions:
+- BNS Section 316 (Criminal Breach of Trust, replacing IPC 405–409): when property or money was entrusted for a specific purpose and later dishonestly misappropriated.
+- BNS Section 318 (Cheating, replacing IPC 415–420): when dishonest deception existed from the start to induce someone to hand over money or property.
+
+Keep payment proofs, chats, and any written agreement in chronological order so an advocate can assess whether civil recovery or a police complaint fits your facts.
+
+${followUp}
+
+${docReminder}`;
+  }
+
+  // 5. Cheque dishonour (NI Act 138)
+  if (effectiveQuery.includes('cheque') || effectiveQuery.includes('138') || effectiveQuery.includes('bounce')) {
+    const followUp = !hasDate
+      ? 'What date was the bank dishonour memo issued, and have you sent a written demand notice yet?'
+      : 'Has the 15-day payment window after your written demand notice expired?';
+
+    return `For a dishonoured cheque under Sections 138 and 142 of the Negotiable Instruments Act:
+1. A written demand notice must be sent to the drawer within 30 days of receiving the bank return memo.
+2. After receiving that notice, the drawer has 15 days to pay.
+3. If unpaid after those 15 days, a Magistrate complaint is generally due within 1 month under Section 142(1)(b).
+
+Because these statutory deadlines are strict, verify the exact dates on your return memo and postal receipt with an advocate quickly.
+
+${followUp}
+
+${docReminder}`;
+  }
+
+  // 6. Rent / landlord / tenant / RERA / salary
+  if (
+    effectiveQuery.includes('rent') ||
+    effectiveQuery.includes('landlord') ||
+    effectiveQuery.includes('tenant') ||
+    effectiveQuery.includes('deposit') ||
+    effectiveQuery.includes('eviction') ||
+    effectiveQuery.includes('rera')
+  ) {
+    const followUp = !hasLocation
+      ? 'Which city or state is the property in, and do you have a written rent agreement or deposit receipt?'
+      : 'Have you sent a written message or notice asking for the deposit or resolution yet?';
+
+    return `For tenancy, security deposit, or property possession issues:
+- Your written lease/rent agreement (or Agreement for Sale for builder delays under RERA Section 18) is the starting point for notice periods, deductions, and refund timelines.
+- Put your request in writing (email/message or formal notice) listing the handover date, meter readings, and the exact amount owed, and keep move-out condition photos.
+
+${followUp}
+
+${docReminder}`;
+  }
+
+  if (
+    effectiveQuery.includes('salary') ||
+    effectiveQuery.includes('employer') ||
+    effectiveQuery.includes('wages') ||
+    effectiveQuery.includes('termination') ||
+    effectiveQuery.includes('fired')
+  ) {
+    const followUp = !hasNoticeOrRef
+      ? 'Do you have your appointment letter, salary slips, or written messages showing the unpaid months?'
+      : 'Have you sent a written demand to HR/management yet, and are you still employed there?';
+
+    return `For unpaid salary or employment disputes, start by preserving your appointment letter, pay slips, bank statements, attendance/work records, and any written communication with HR or management. Sending a clear written demand with the exact unpaid months and amount creates the paper trail needed before approaching a Labour Commissioner or an advocate.
+
+${followUp}
+
+${docReminder}`;
+  }
+
+  // 7. Honest conversational response for any other real question
+  if (trimmedMessage) {
+    const providerNote = options.externalProviderUnavailable
+      ? '(Note: NYAYA’s configured external AI provider is currently unavailable, so the local guide is responding without guessing specific statutes or deadlines.)\n\n'
+      : '';
+
+    const oneQuestion = !hasDate || !hasLocation
+      ? 'When and in which city/state did this happen?'
+      : !hasNoticeOrRef
+        ? 'Do you have any written notice, receipt, or reference number related to this?'
+        : 'What specific outcome or next step are you hoping to clarify?';
+
+    if (isRepeatedQuestion && priorAssistantMsgs.length > 0) {
+      return `${providerNote}I see you're asking again for clearer direction on this. Without guessing statutes or deadlines that might not fit your exact facts, the single most useful detail to clarify next is: ${oneQuestion}
+
+${docReminder}`;
+    }
+
+    const contextLead = isFollowUp && priorUserText
+      ? `Continuing from what you shared earlier: `
+      : '';
+
+    return `${providerNote}${contextLead}To give you relevant practical steps without guessing laws, penalties, or deadlines that might not fit your situation, I need one quick detail first. For case-specific legal decisions or urgent deadlines, a qualified Bar Council advocate should review your facts directly.
+
+${oneQuestion}
+
+${docReminder}`;
+  }
+
+  return `Hello! Tell me what happened in your own words. You can upload a notice, challan, receipt, or agreement whenever you’re ready. Your draft stays private until you choose to share it.`;
+}
+
+// Client / Account Self-Service Data Export & Account Deletion
+app.get('/api/account/export', authenticate, (req, res) => {
+  try {
+    const profile = db
+      .prepare('SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, auth_provider, email_verified, created_at FROM users WHERE id = ?')
+      .get(req.user.id);
+    const drafts = db.prepare('SELECT * FROM client_drafts WHERE user_id = ?').all(req.user.id);
+    const cases = db.prepare('SELECT * FROM cases WHERE client_id = ?').all(req.user.id);
+    const documents = db.prepare('SELECT id, case_id, name, size, mime_type, extracted_text, is_shared, created_at FROM case_documents WHERE user_id = ?').all(req.user.id);
+    const consultations = db.prepare('SELECT * FROM consultations WHERE client_id = ? OR advocate_id = ?').all(req.user.id, req.user.id);
+    const notifications = db.prepare('SELECT * FROM notifications WHERE user_id = ?').all(req.user.id);
+
+    res.setHeader('Content-Disposition', `attachment; filename="nyaya-export-${req.user.id}.json"`);
+    return res.json({
+      exportedAt: new Date().toISOString(),
+      profile,
+      drafts,
+      cases,
+      documents,
+      consultations,
+      notifications,
+    });
+  } catch {
+    return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to export account data.' } });
+  }
+});
+
+app.delete('/api/account', authenticate, (req, res) => {
+  try {
+    if (req.user.role === 'ADMIN') {
+      return res.status(403).json({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'Admin accounts cannot self-delete via this endpoint.' },
+      });
+    }
+    const activeCases = db
+      .prepare("SELECT id FROM cases WHERE client_id = ? AND status = 'COUNSEL_ASSIGNED'")
+      .all(req.user.id);
+    if (activeCases.length > 0) {
+      return res.status(409).json({
+        success: false,
+        error: { code: 'ACTIVE_MATTERS_EXIST', message: 'Complete or resolve active assigned cases before deleting your account.' },
+      });
+    }
+
+    db.transaction(() => {
+      db.prepare('DELETE FROM consultations WHERE client_id = ? OR advocate_id = ?').run(req.user.id, req.user.id);
+      db.prepare('DELETE FROM case_documents WHERE user_id = ?').run(req.user.id);
+      db.prepare('DELETE FROM quotations WHERE counsel_id = ?').run(req.user.id);
+      db.prepare('DELETE FROM cases WHERE client_id = ?').run(req.user.id);
+      db.prepare('DELETE FROM client_drafts WHERE user_id = ?').run(req.user.id);
+      db.prepare('DELETE FROM notifications WHERE user_id = ?').run(req.user.id);
+      db.prepare('DELETE FROM email_verification_tokens WHERE user_id = ?').run(req.user.id);
+      db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(req.user.id);
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
+      db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id);
+    })();
+
+    clearAuthCookies(res);
+    return res.json({ success: true, message: 'Account and private drafts permanently deleted.' });
+  } catch {
+    return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to delete account.' } });
+  }
+});
+
+// Serve built frontend in production
+if (IS_PROD) {
+  const distDir = path.join(__dirname, '../dist');
+  if (fs.existsSync(path.join(distDir, 'index.html'))) {
+    app.use(express.static(distDir));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) return next();
+      return res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+}
+
+app.listen(PORT, () => {
+  logEvent('info', 'SERVER_STARTED', { port: PORT, env: IS_PROD ? 'production' : 'development' });
+});
