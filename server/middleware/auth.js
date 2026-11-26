@@ -132,3 +132,75 @@ export function authenticate(req, res, next) {
       });
     }
 
+    // Update inactivity sliding window on active requests without ever extending expires_at
+    if (now - session.last_activity_at > 15000) {
+      db.prepare('UPDATE sessions SET last_activity_at = ? WHERE id = ?').run(now, session.id);
+      session.last_activity_at = now;
+    }
+
+    req.user = user;
+    req.session = session;
+    next();
+  } catch (err) {
+    const isExpired = err && err.name === 'TokenExpiredError';
+    return res.status(401).json({
+      success: false,
+      error: {
+        code: isExpired ? 'TOKEN_EXPIRED' : 'INVALID_TOKEN',
+        message: 'Session expired or invalid.',
+      },
+    });
+  }
+}
+
+/**
+ * Role-Based Access Control (RBAC) enforcement middleware.
+ */
+export function requireRole(...allowedRoles) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        error: { code: 'UNAUTHENTICATED', message: 'Please sign in first.' },
+      });
+    }
+
+    if (!allowedRoles.includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'You do not have permission for this action.',
+        },
+      });
+    }
+
+    next();
+  };
+}
+
+/**
+ * Requires recent password reauthentication for sensitive Admin actions.
+ */
+export function requireAdminReauth(req, res, next) {
+  if (!req.user || req.user.role !== 'ADMIN') {
+    return res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'Administrator access required.' },
+    });
+  }
+
+  const now = Date.now();
+  const reauthAt = req.session?.reauth_at || 0;
+  if (!reauthAt || now - reauthAt > ADMIN_REAUTH_WINDOW_MS) {
+    return res.status(403).json({
+      success: false,
+      error: {
+        code: 'REAUTH_REQUIRED',
+        message: 'Please re-enter your administrator password to confirm this sensitive action.',
+      },
+    });
+  }
+
+  next();
+}
