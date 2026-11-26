@@ -342,3 +342,188 @@ export function useSpeechRecognition({
         finalTranscriptRef.current = mergeTranscriptWithDedupe(
           finalTranscriptRef.current,
           newFinal
+        );
+        setTranscript(finalTranscriptRef.current);
+      }
+
+      interimTranscriptRef.current = interim.trim();
+      setInterimTranscript(interim.trim());
+
+      resetSilenceTimer();
+    };
+
+    recognition.onerror = (event: any) => {
+      const rawError = String(event?.error || 'unknown') as SpeechErrorCode;
+      const code: SpeechErrorCode =
+        rawError in ERROR_MESSAGES ? rawError : 'unknown';
+
+      if (code === 'aborted') {
+        return;
+      }
+
+      const message = ERROR_MESSAGES[code];
+      setErrorCode(code);
+      setErrorMessage(message);
+
+      if (code === 'no-speech') {
+        // Keep any already captured text ready if present; otherwise stop cleanly
+        const captured = `${finalTranscriptRef.current} ${interimTranscriptRef.current}`
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (captured) {
+          commitSpeech(false);
+          return;
+        }
+      }
+
+      teardownRecognition();
+      if (onErrorRef.current) {
+        onErrorRef.current(message, code);
+      }
+    };
+
+    recognition.onend = () => {
+      if (isListeningRef.current && !isPausedRef.current) {
+        try {
+          recognition.lang = langRef.current;
+          recognition.start();
+        } catch {
+          teardownRecognition();
+        }
+      } else if (!isPausedRef.current) {
+        stopAudioMonitoring();
+      }
+    };
+
+    recognitionRef.current = recognition;
+
+    return () => {
+      clearSilenceTimer();
+      isListeningRef.current = false;
+      isPausedRef.current = false;
+      try {
+        recognition.stop();
+      } catch {
+        // ignore
+      }
+      stopAudioMonitoring();
+    };
+  }, [clearSilenceTimer, commitSpeech, resetSilenceTimer, stopAudioMonitoring, teardownRecognition]);
+
+  const startListening = useCallback(
+    async (options?: { keepExisting?: boolean }) => {
+      if (!recognitionRef.current) {
+        setErrorCode('unsupported');
+        setErrorMessage(ERROR_MESSAGES.unsupported);
+        onErrorRef.current?.(ERROR_MESSAGES.unsupported, 'unsupported');
+        return false;
+      }
+
+      setErrorCode(null);
+      setErrorMessage(null);
+
+      if (!options?.keepExisting) {
+        finalTranscriptRef.current = '';
+        interimTranscriptRef.current = '';
+        setTranscript('');
+        setInterimTranscript('');
+      }
+
+      isListeningRef.current = true;
+      isPausedRef.current = false;
+      setIsListening(true);
+      setIsPaused(false);
+
+      try {
+        recognitionRef.current.lang = langRef.current;
+        recognitionRef.current.start();
+        await startAudioMonitoring();
+        return true;
+      } catch (err: any) {
+        // InvalidStateError happens if already started; ignore if actively listening
+        const name = String(err?.name || '');
+        if (name === 'InvalidStateError') {
+          await startAudioMonitoring();
+          return true;
+        }
+        teardownRecognition();
+        const code: SpeechErrorCode = name === 'NotAllowedError' ? 'not-allowed' : 'unknown';
+        const message = ERROR_MESSAGES[code];
+        setErrorCode(code);
+        setErrorMessage(message);
+        onErrorRef.current?.(message, code);
+        return false;
+      }
+    },
+    [startAudioMonitoring, teardownRecognition]
+  );
+
+  const pauseListening = useCallback(() => {
+    clearSilenceTimer();
+    // Preserve any settled interim words into finalized transcript before pausing
+    if (interimTranscriptRef.current) {
+      finalTranscriptRef.current = mergeTranscriptWithDedupe(
+        finalTranscriptRef.current,
+        interimTranscriptRef.current
+      );
+      setTranscript(finalTranscriptRef.current);
+      interimTranscriptRef.current = '';
+      setInterimTranscript('');
+    }
+    isPausedRef.current = true;
+    isListeningRef.current = false;
+    setIsPaused(true);
+    setIsListening(false);
+    stopAudioMonitoring();
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+  }, [clearSilenceTimer, stopAudioMonitoring]);
+
+  const resumeListening = useCallback(async () => {
+    return startListening({ keepExisting: true });
+  }, [startListening]);
+
+  const stopListening = useCallback(
+    (options?: { commit?: boolean; autoSend?: boolean }) => {
+      if (options?.commit) {
+        commitSpeech(options.autoSend ?? false);
+        return;
+      }
+      teardownRecognition();
+      finalTranscriptRef.current = '';
+      interimTranscriptRef.current = '';
+      setTranscript('');
+      setInterimTranscript('');
+    },
+    [commitSpeech, teardownRecognition]
+  );
+
+  const clearError = useCallback(() => {
+    setErrorCode(null);
+    setErrorMessage(null);
+  }, []);
+
+  return {
+    isListening,
+    isPaused,
+    transcript,
+    interimTranscript,
+    isSupported,
+    audioLevel,
+    isUncertain,
+    error: errorMessage,
+    errorCode,
+    errorMessage,
+    startListening,
+    pauseListening,
+    resumeListening,
+    stopListening,
+    commitSpeech,
+    clearError,
+  };
+}
