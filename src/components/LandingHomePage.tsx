@@ -542,3 +542,295 @@ export const LandingHomePage: React.FC<LandingHomePageProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-8 md:gap-0 md:divide-x md:divide-stone-200">
               <div className="md:pr-8 space-y-2.5">
+                <FileText className="w-5 h-5 text-[#3B5611]" aria-hidden="true" />
+                <h3 className="text-base font-bold text-[#111512]">Plain-language case understanding</h3>
+                <p className="text-sm text-[#4A524C] leading-relaxed">
+                  Automated summaries of notices and timelines for educational clarity—not formal legal advice.
+                </p>
+              </div>
+
+              <div className="md:px-8 space-y-2.5">
+                <Scale className="w-5 h-5 text-[#3B5611]" aria-hidden="true" />
+                <h3 className="text-base font-bold text-[#111512]">Enrolled advocate services</h3>
+                <p className="text-sm text-[#4A524C] leading-relaxed">
+                  Consultations, notice replies, and legal representation offered transparently by Bar Council advocates.
+                </p>
+              </div>
+
+              <div className="md:pl-8 space-y-2.5">
+                <GraduationCap className="w-5 h-5 text-[#3B5611]" aria-hidden="true" />
+                <h3 className="text-base font-bold text-[#111512]">Supervised student research</h3>
+                <p className="text-sm text-[#4A524C] leading-relaxed">
+                  Academic statute and precedent summaries capped at ₹999—strictly without legal advice or court appearance.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 4. ROLES */}
+        <section
+          id="roles"
+          aria-labelledby="roles-heading"
+          className="scroll-mt-20 py-16 sm:py-20 bg-[#F2F1EC] border-b border-stone-200"
+        >
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-8">
+            <div className="max-w-xl space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wider text-[#3B5611]">
+                Roles
+              </div>
+              <h2
+                id="roles-heading"
+                className="text-2xl sm:text-3xl font-bold text-[#111512] font-['Bricolage_Grotesque','Space_Grotesk',sans-serif]"
+              >
+                Select your role
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+              {/* Main Visitor Entry: Citizen Client */}
+              <article className="lg:col-span-5 p-6 sm:p-8 rounded-xl bg-[#111512] text-white flex flex-col justify-between gap-6">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <User className="w-5 h-5 text-[#C5F154]" aria-hidden="true" />
+                    <span className="text-xs text-white/65">Primary entry for citizens</span>
+                  </div>
+                  <h3 className="text-2xl font-bold font-['Bricolage_Grotesque','Space_Grotesk',sans-serif]">
+                    Citizen Client
+                  </h3>
+                  <p className="text-sm text-white/80 leading-relaxed">
+                    Read a plain-language brief privately, redact personal identifiers, and compare proposals before choosing counsel.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuth('register', 'CLIENT')}
+                    className="px-5 py-2.5 rounded-lg bg-[#C5F154] text-[#111512] text-sm font-bold hover:bg-[#d4f878] transition inline-flex items-center gap-1.5"
+                  >
+                    <span>Explore role</span>
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuth('login', 'CLIENT')}
+                    className="text-xs text-white/80 hover:text-white underline underline-offset-4 transition"
+                  >
+                    Sign in
+                  </button>
+                </div>
+              </article>
+
+              {/* Bar Advocate & Law Student Intern */}
+              <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-5">
+                <article className="p-6 rounded-xl bg-white border border-stone-200 flex flex-col justify-between gap-5">
+                  <div className="space-y-2.5">
+                    <Scale className="w-5 h-5 text-[#3B5611]" aria-hidden="true" />
+                    <h3 className="text-lg font-bold text-[#111512]">Bar Advocate</h3>
+                    <p className="text-sm text-[#4A524C] leading-relaxed">
+                      Submit consultation and drafting proposals after Bar Council credential review.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-4 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onOpenAuth('login', 'ADVOCATE')}
+                      className="px-4 py-2 rounded-lg bg-[#111512] text-white text-xs font-semibold hover:bg-[#232a25] transition"
+                    >
+                      Sign in
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenAuth('register', 'ADVOCATE')}
+                      className="text-xs text-[#4A524C] hover:text-[#111512] underline underline-offset-4 transition"
+                    >
+                      Register Bar ID
+                    </button>
+                  </div>
+                </article>
+
+                <article className="p-6 rounded-xl bg-white border border-stone-200 flex flex-col justify-between gap-5">
+                  <div className="space-y-2.5">
+                    <GraduationCap className="w-5 h-5 text-[#3B5611]" aria-hidden="true" />
+                    <h3 className="text-lg font-bold text-[#111512]">Law Student Intern</h3>
+                    <p className="text-sm text-[#4A524C] leading-relaxed">
+                      Prepare supervised academic research memos capped at ₹999—no legal advice.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-4 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onOpenAuth('login', 'STUDENT_INTERN')}
+                      className="px-4 py-2 rounded-lg bg-[#111512] text-white text-xs font-semibold hover:bg-[#232a25] transition"
+                    >
+                      Sign in
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenAuth('register', 'STUDENT_INTERN')}
+                      className="text-xs text-[#4A524C] hover:text-[#111512] underline underline-offset-4 transition"
+                    >
+                      Register Student ID
+                    </button>
+                  </div>
+                </article>
+              </div>
+            </div>
+
+            {/* Note on internal admin access without exposing public sign-up */}
+            <p className="text-xs text-[#4A524C]">
+              Internal platform administrators sign in at <a href="/admin" className="underline underline-offset-4 hover:text-[#111512]">/admin</a> using provisioned credentials; public admin registration is disabled.
+            </p>
+          </div>
+        </section>
+
+        {/* 5. TRUST AND LIMITS */}
+        <section
+          id="trust-limits"
+          aria-labelledby="trust-limits-heading"
+          className="scroll-mt-20 bg-white py-16 sm:py-20 border-b border-stone-200"
+        >
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-8">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold uppercase tracking-wider text-[#3B5611]">
+                  Trust &amp; Limits
+                </div>
+                <h2
+                  id="trust-limits-heading"
+                  className="text-2xl sm:text-3xl font-bold text-[#111512] mt-1 font-['Bricolage_Grotesque','Space_Grotesk',sans-serif]"
+                >
+                  Clear boundaries and disclosures
+                </h2>
+              </div>
+              <div className="flex flex-wrap gap-5 text-xs font-semibold text-[#2A3E0A]">
+                <button type="button" onClick={() => onOpenLegalInfo('disclaimer')} className="hover:underline underline-offset-4">
+                  AI &amp; Legal Disclaimer
+                </button>
+                <button type="button" onClick={() => onOpenLegalInfo('privacy')} className="hover:underline underline-offset-4">
+                  Privacy &amp; Data
+                </button>
+                <button type="button" onClick={() => onOpenLegalInfo('terms')} className="hover:underline underline-offset-4">
+                  Role Boundaries
+                </button>
+                <button type="button" onClick={() => onOpenLegalInfo('escrow')} className="hover:underline underline-offset-4">
+                  Demo Escrow Terms
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-8 pt-2">
+              <div className="space-y-2 border-l-2 border-[#3B5611] pl-4">
+                <h3 className="text-sm font-bold text-[#111512]">Privacy &amp; Role Safeguards</h3>
+                <p className="text-sm text-[#4A524C] leading-relaxed">
+                  Draft documents remain private until you review and publish. Open listings mask phone numbers, emails, and Aadhaar/PAN IDs, while Student Interns are blocked from exceeding ₹999 or offering legal representation.
+                </p>
+              </div>
+
+              <div className="space-y-2 border-l-2 border-stone-300 pl-4">
+                <h3 className="text-sm font-bold text-[#111512]">AI &amp; Prototype Boundaries</h3>
+                <p className="text-sm text-[#4A524C] leading-relaxed">
+                  AI briefs are educational information only—never legal advice or outcome guarantees. Escrow runs as a demo ledger without live payments, and consultation rooms provide local camera preview plus persistent room chat.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 6. CLOSING ACTION */}
+        <section className="bg-[#111512] text-white py-16 sm:py-20">
+          <div className="max-w-3xl mx-auto px-4 sm:px-6 text-center space-y-5">
+            <h2 className="text-3xl sm:text-4xl font-bold tracking-tight font-['Bricolage_Grotesque','Space_Grotesk',sans-serif]">
+              Start with clarity before deciding.
+            </h2>
+            <p className="text-sm sm:text-base text-white/75 max-w-lg mx-auto">
+              Create an account to review a plain-language brief privately and compare proposals on your terms.
+            </p>
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-1">
+              <button
+                type="button"
+                onClick={() => onOpenAuth('register', 'CLIENT')}
+                className="w-full sm:w-auto px-7 py-3.5 rounded-lg bg-[#C5F154] text-[#111512] font-bold text-sm hover:bg-[#d4f878] transition inline-flex items-center justify-center gap-2"
+              >
+                <span>Create an account</span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenAuth('login')}
+                className="text-sm font-medium text-white/85 hover:text-white underline underline-offset-4 transition py-2"
+              >
+                Login
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      {/* FOOTER */}
+      <footer className="bg-[#0B0D0C] text-white/75 border-t border-white/10 py-12 px-4 sm:px-6 text-sm">
+        <div className="max-w-6xl mx-auto space-y-10">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-8">
+            <div className="md:col-span-5 space-y-3">
+              <div className="flex items-center gap-2 text-white">
+                <span className="w-7 h-7 rounded-lg bg-[#C5F154] text-[#111512] flex items-center justify-center">
+                  <Scale className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <span className="text-base font-bold font-['Bricolage_Grotesque','Space_Grotesk',sans-serif]">
+                  NYAYA
+                </span>
+              </div>
+              <p className="text-xs sm:text-sm text-white/65 leading-relaxed max-w-sm">
+                Educational legal briefs and transparent proposal workflows for citizens and legal practitioners in India.
+              </p>
+              <button
+                type="button"
+                onClick={() => onOpenLegalInfo('contact')}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-white hover:underline underline-offset-4 pt-1"
+              >
+                <span>Contact support</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="md:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-6 text-xs sm:text-sm">
+              <div className="space-y-2.5">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-white">Navigate</h2>
+                <ul className="space-y-2">
+                  <li><button type="button" onClick={() => scrollToSection('top')} className="hover:text-white transition">Home</button></li>
+                  <li><button type="button" onClick={() => scrollToSection('how-it-works')} className="hover:text-white transition">How it Works</button></li>
+                  <li><button type="button" onClick={() => scrollToSection('roles')} className="hover:text-white transition">Roles</button></li>
+                  <li><button type="button" onClick={() => scrollToSection('trust-limits')} className="hover:text-white transition">Trust &amp; Limits</button></li>
+                </ul>
+              </div>
+
+              <div className="space-y-2.5">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-white">Legal &amp; Terms</h2>
+                <ul className="space-y-2">
+                  <li><button type="button" onClick={() => onOpenLegalInfo('disclaimer')} className="hover:text-white transition text-left">Legal Disclaimer</button></li>
+                  <li><button type="button" onClick={() => onOpenLegalInfo('terms')} className="hover:text-white transition text-left">Role Boundaries</button></li>
+                  <li><button type="button" onClick={() => onOpenLegalInfo('escrow')} className="hover:text-white transition text-left">Escrow Guidance</button></li>
+                </ul>
+              </div>
+
+              <div className="space-y-2.5">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-white">Privacy &amp; Support</h2>
+                <ul className="space-y-2">
+                  <li><button type="button" onClick={() => onOpenLegalInfo('privacy')} className="hover:text-white transition text-left">Privacy &amp; Data</button></li>
+                  <li><button type="button" onClick={() => onOpenLegalInfo('grievance')} className="hover:text-white transition text-left">Grievance Policy</button></li>
+                  <li><button type="button" onClick={() => onOpenLegalInfo('contact')} className="hover:text-white transition text-left">Contact Desk</button></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-6 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-white/55">
+            <span>&copy; 2026 NYAYA. Educational information only — not a substitute for qualified legal advice.</span>
+            <span>Emergency Helplines (India): 112 &bull; Cyber 1930 &bull; NALSA 15100</span>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+};
