@@ -477,3 +477,260 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                     </div>
                     {e.note && <div className="text-[11px] text-[#596058]">{e.note}</div>}
                   </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {e.status !== 'RELEASED' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEscrowDecision({ escrow: e, action: 'RELEASE' });
+                          setEscrowReason('Verified completion/delivery in Admin review.');
+                        }}
+                        className={NYAYA_THEME.primaryBtn}
+                      >
+                        Mark Released
+                      </button>
+                    )}
+                    {e.status === 'DEMO_HELD' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEscrowDecision({ escrow: e, action: 'DISPUTE' });
+                          setEscrowReason('');
+                        }}
+                        className="px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 text-xs font-semibold transition"
+                      >
+                        Flag Dispute
+                      </button>
+                    )}
+                    {e.status !== 'REFUNDED' && e.status !== 'RELEASED' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEscrowDecision({ escrow: e, action: 'REFUND' });
+                          setEscrowReason('');
+                        }}
+                        className="px-3 py-2 rounded-xl border border-red-200 bg-red-50 text-red-800 hover:bg-red-100 text-xs font-semibold transition"
+                      >
+                        Mark Refunded
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : (
+        <section className={`${NYAYA_THEME.card} overflow-hidden`}>
+          <div className="p-4 border-b border-stone-200 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <History className="w-4 h-4 text-[#3B5611]" aria-hidden="true" />
+              <h2 className="font-display text-sm font-bold text-[#111512]">Governance Audit Log</h2>
+            </div>
+            <span className="text-xs text-[#596058]">Latest 100 actions</span>
+          </div>
+          <div className="divide-y divide-stone-200">
+            {auditLogs.map((log) => (
+              <div key={log.id} className="p-4 text-xs space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className={`font-mono font-semibold px-2 py-0.5 rounded-full text-[11px] ${NYAYA_THEME.badgeVerified}`}>{log.action}</span>
+                    <span className="text-[#111512] font-medium">Target: {log.targetType} ({log.targetId})</span>
+                  </div>
+                  <span className="text-[#596058] font-mono">{new Date(log.createdAt).toLocaleString()}</span>
+                </div>
+                <div className="text-[#464D45]">
+                  Actor: <strong className="text-[#111512]">{log.actorName}</strong> ({log.actorRole})
+                </div>
+                {log.reason && <div className="text-[#596058]">Reason: {log.reason}</div>}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      </div>
+
+      {/* KYC Decision Reason Confirmation Modal */}
+      {kycDecision && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-[#0F1210]/60 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="kyc-decision-title"
+        >
+          <form
+            onSubmit={submitKycDecision}
+            className="w-full max-w-md bg-[#F7F7F3] border border-stone-200 shadow-2xl rounded-2xl p-6 space-y-4 text-xs text-[#111512]"
+          >
+            <h3 id="kyc-decision-title" className="font-display text-base font-bold text-[#111512]">
+              Confirm KYC {kycDecision.status === 'VERIFIED' ? 'Approval' : 'Rejection'}
+            </h3>
+            <p className="text-[#464D45]">
+              Applicant: <strong className="text-[#111512]">{kycDecision.user.full_name}</strong> ({kycDecision.user.credential_id || 'No ID'} — {kycDecision.user.institution || 'No Institution'}).
+            </p>
+            <div>
+              <label htmlFor="kyc-reason-input" className="block text-[#111512] font-semibold mb-1">
+                Audit Log Reason {kycDecision.status === 'REJECTED' ? '(Required, min 5 chars) *' : '(Recorded in audit log)'}
+              </label>
+              <textarea
+                id="kyc-reason-input"
+                rows={3}
+                required={kycDecision.status === 'REJECTED'}
+                value={decisionReason}
+                onChange={(e) => setDecisionReason(e.target.value)}
+                placeholder="State credential verification findings or reason for rejection..."
+                className={`${NYAYA_THEME.input} resize-none`}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setKycDecision(null)}
+                className={NYAYA_THEME.secondaryBtn}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className={
+                  kycDecision.status === 'REJECTED'
+                    ? 'px-4 py-2 rounded-xl bg-red-700 hover:bg-red-800 text-white font-semibold'
+                    : NYAYA_THEME.primaryBtn
+                }
+              >
+                Confirm {kycDecision.status}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Escrow Override Reason Confirmation Modal */}
+      {escrowDecision && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-[#0F1210]/60 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="escrow-decision-title"
+        >
+          <form
+            onSubmit={submitEscrowDecision}
+            className="w-full max-w-md bg-[#F7F7F3] border border-stone-200 shadow-2xl rounded-2xl p-6 space-y-4 text-xs text-[#111512]"
+          >
+            <h3 id="escrow-decision-title" className="font-display text-base font-bold text-[#111512]">
+              Confirm Demo Escrow Action ({escrowDecision.action})
+            </h3>
+            <p className="text-[#464D45]">
+              Record: <strong className="text-[#111512]">{escrowDecision.escrow.id}</strong> (₹{escrowDecision.escrow.amount.toLocaleString()}). This updates the prototype demo ledger and audit log.
+            </p>
+            <div>
+              <label htmlFor="escrow-reason-input" className="block text-[#111512] font-semibold mb-1">
+                Mandatory Audit Reason (min 5 chars) *
+              </label>
+              <textarea
+                id="escrow-reason-input"
+                rows={3}
+                required
+                value={escrowReason}
+                onChange={(e) => setEscrowReason(e.target.value)}
+                placeholder="Explain resolution, dispute evidence, or refund decision..."
+                className={`${NYAYA_THEME.input} resize-none`}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEscrowDecision(null)}
+                className={NYAYA_THEME.secondaryBtn}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className={NYAYA_THEME.primaryBtn}
+              >
+                Confirm Action
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {exceptionalTarget && (
+        <div className="fixed inset-0 z-50 bg-[#0F1210]/60 backdrop-blur-[2px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (exceptionalReason.trim().length < 10) {
+                setFeedback({ type: 'error', text: 'Please enter a specific support reason (min 10 characters).' });
+                return;
+              }
+              const res = await fetch('/api/admin/exceptional-access', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  targetType: 'CASE',
+                  targetId: exceptionalTarget.id,
+                  reason: exceptionalReason.trim(),
+                }),
+              });
+              const data = await res.json();
+              if (res.ok && data.success) {
+                const target = exceptionalTarget;
+                setExceptionalTarget(null);
+                setFeedback({
+                  type: 'success',
+                  text: '15-minute exceptional support access granted and logged to audit trail.',
+                });
+                onJoinAnyVideoRoom(target);
+              } else {
+                setFeedback({ type: 'error', text: data.error?.message || 'Unable to grant exceptional access.' });
+              }
+            }}
+            className="w-full max-w-md bg-[#F7F7F3] border border-stone-200 shadow-2xl rounded-2xl p-6 space-y-4 text-xs text-[#111512]"
+          >
+            <h3 className="font-display text-base font-bold text-[#111512] flex items-center gap-2">
+              <Lock className="w-4 h-4 text-amber-700" />
+              <span>Exceptional Support Access (15m Window)</span>
+            </h3>
+            <p className="text-[#464D45] leading-relaxed">
+              Private consultation rooms are hidden from routine Admin access. Granting temporary access to case{' '}
+              <strong className="text-[#111512]">{exceptionalTarget.id}</strong> requires password reauthentication and creates a permanent audit entry.
+            </p>
+            <div>
+              <label htmlFor="exceptional-reason" className="block text-[#111512] font-semibold mb-1">
+                Mandatory support reason (min 10 characters) *
+              </label>
+              <textarea
+                id="exceptional-reason"
+                rows={3}
+                required
+                minLength={10}
+                value={exceptionalReason}
+                onChange={(e) => setExceptionalReason(e.target.value)}
+                placeholder="e.g., Investigating participant-reported technical or conduct ticket #402"
+                className={`${NYAYA_THEME.input} resize-none`}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setExceptionalTarget(null)}
+                className={NYAYA_THEME.secondaryBtn}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className={NYAYA_THEME.primaryBtn}
+              >
+                Grant 15m Access &amp; Open
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};
