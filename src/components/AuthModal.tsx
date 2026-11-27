@@ -679,3 +679,370 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         ]
                     ).map((r) => {
                       const Icon = r.icon;
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => fillDevDemoAccount(r.id)}
+                          className="p-2 rounded-lg bg-white border border-stone-300 hover:border-[#111512] text-[#111512] flex items-center justify-center gap-1.5 transition text-xs font-medium"
+                        >
+                          <Icon className="w-3.5 h-3.5 text-[#3B5611]" aria-hidden="true" />
+                          <span>{r.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Email & Password Form */}
+              <form onSubmit={handleSubmit} className="space-y-3" noValidate>
+                {!adminOnly && authMode === 'register' && (
+                  <>
+                    <div>
+                      <label htmlFor="auth-fullname" className="block text-xs font-semibold text-[#111512] mb-1">
+                        Full Name *
+                      </label>
+                      <div className="relative">
+                        <User className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                        <input
+                          id="auth-fullname"
+                          type="text"
+                          required
+                          autoComplete="name"
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder={selectedRole === 'ADVOCATE' ? 'Adv. Priya Deshmukh' : 'Aarav Sharma'}
+                          className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-white border border-stone-300 text-[#111512] text-sm placeholder-stone-400 focus:outline-none focus:border-[#111512]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="auth-phone" className="block text-xs font-semibold text-[#111512] mb-1">
+                        Phone Number (Optional)
+                      </label>
+                      <input
+                        id="auth-phone"
+                        type="tel"
+                        autoComplete="tel"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="+91 98XXXXXXXX"
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-stone-300 text-[#111512] text-sm placeholder-stone-400 focus:outline-none focus:border-[#111512]"
+                      />
+                    </div>
+                  </>
+                )}
+
+                <div>
+                  <label htmlFor="auth-email" className="block text-xs font-semibold text-[#111512] mb-1">
+                    Email Address *
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                    <input
+                      id="auth-email"
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@example.com"
+                      className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-white border border-stone-300 text-[#111512] text-sm placeholder-stone-400 focus:outline-none focus:border-[#111512]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="auth-password" className="block text-xs font-semibold text-[#111512] mb-1">
+                    Password {authMode === 'register' && <span className="font-normal text-stone-500">(Min 8 chars)</span>} *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                    <input
+                      id="auth-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={authMode === 'register' ? 8 : 1}
+                      autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter password"
+                      className="w-full pl-9 pr-10 py-2.5 rounded-xl bg-white border border-stone-300 text-[#111512] text-sm placeholder-stone-400 focus:outline-none focus:border-[#111512]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-stone-500 hover:text-[#111512] rounded"
+                    >
+                      {showPassword ? (
+                        <EyeOff className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {!adminOnly && authMode === 'register' && (selectedRole === 'ADVOCATE' || selectedRole === 'STUDENT_INTERN') && (
+                  <div className="p-3.5 rounded-xl bg-white border border-stone-300 space-y-3">
+                    <div className="text-xs font-bold text-[#3B5611]">
+                      {selectedRole === 'ADVOCATE'
+                        ? 'Bar Council KYC Details'
+                        : 'University KYC Details'}
+                    </div>
+                    <div>
+                      <label htmlFor="auth-cred-id" className="block text-xs font-medium text-[#111512] mb-1">
+                        {selectedRole === 'ADVOCATE' ? 'Bar Council Enrollment Number *' : 'University Roll / Enrollment ID *'}
+                      </label>
+                      <input
+                        id="auth-cred-id"
+                        type="text"
+                        required
+                        value={credentialId}
+                        onChange={(e) => setCredentialId(e.target.value)}
+                        placeholder={selectedRole === 'ADVOCATE' ? 'e.g., D/1420/2018' : 'e.g., NLUD/2023/041'}
+                        className="w-full px-3 py-2 rounded-lg bg-[#F7F7F3] border border-stone-300 text-[#111512] text-sm focus:outline-none focus:border-[#111512]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="auth-institution" className="block text-xs font-medium text-[#111512] mb-1">
+                        {selectedRole === 'ADVOCATE' ? 'State Bar Council *' : 'BCI-Approved Law School *'}
+                      </label>
+                      <input
+                        id="auth-institution"
+                        type="text"
+                        required
+                        value={institution}
+                        onChange={(e) => setInstitution(e.target.value)}
+                        placeholder={selectedRole === 'ADVOCATE' ? 'e.g., Bar Council of Delhi' : 'e.g., National Law University, Delhi'}
+                        className="w-full px-3 py-2 rounded-lg bg-[#F7F7F3] border border-stone-300 text-[#111512] text-sm focus:outline-none focus:border-[#111512]"
+                      />
+                    </div>
+                    {selectedRole === 'ADVOCATE' && (
+                      <div>
+                        <label htmlFor="auth-exp" className="block text-xs font-medium text-[#111512] mb-1">
+                          Years of Practice
+                        </label>
+                        <input
+                          id="auth-exp"
+                          type="number"
+                          min={0}
+                          max={65}
+                          value={experienceYears}
+                          onChange={(e) => setExperienceYears(Number(e.target.value) || 0)}
+                          className="w-full px-3 py-2 rounded-lg bg-[#F7F7F3] border border-stone-300 text-[#111512] text-sm focus:outline-none focus:border-[#111512]"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!adminOnly ? (
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white border border-stone-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={keepSignedIn}
+                      onChange={(e) => setKeepSignedIn(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-stone-300 text-[#111512] focus:ring-[#111512]"
+                    />
+                    <span className="text-xs leading-relaxed text-[#464D45]">
+                      <span className="font-semibold text-[#111512] block">Keep me signed in</span>
+                      Extends session up to 30 days (7-day inactivity limit) instead of 24 hours. Avoid on shared devices.
+                    </span>
+                  </label>
+                ) : (
+                  <p className="text-[11px] leading-relaxed text-[#5C635B] px-1">
+                    Administrator sessions automatically expire after 30 minutes of inactivity or 8 hours maximum. Sensitive actions require password reauthentication.
+                  </p>
+                )}
+
+                {!adminOnly && authMode === 'login' && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForgotPasswordOpen((v) => !v);
+                        setErrorMsg(null);
+                        setSuccessMsg(null);
+                      }}
+                      className="text-xs font-medium text-[#3B5611] hover:underline"
+                    >
+                      {forgotPasswordOpen ? 'Hide password reset' : 'Forgot password?'}
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="w-full py-3 rounded-xl bg-[#C5F154] text-[#111512] font-bold text-sm hover:bg-[#d4f878] transition flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  {isLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      <span>{authMode === 'login' ? 'Signing in...' : 'Creating account...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>{authMode === 'login' ? 'Sign in' : 'Create account'}</span>
+                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    </>
+                  )}
+                </button>
+              </form>
+
+              {needsVerification && (
+                <div className="p-4 rounded-xl bg-white border border-stone-300 space-y-3">
+                  <div className="text-xs font-bold text-[#111512]">Verify your email address</div>
+                  <p className="text-xs text-[#4A524C]">
+                    Enter your verification token to activate your account and sign in.
+                  </p>
+                  {devVerifyHint && (
+                    <p className="text-[11px] text-[#3B5611] bg-[#EAF4D3] border border-[#C5DF88] rounded-lg px-2.5 py-1.5 break-all">
+                      Dev verification token: <code>{devVerifyHint}</code>
+                    </p>
+                  )}
+                  <input
+                    type="text"
+                    value={verificationToken}
+                    onChange={(e) => setVerificationToken(e.target.value)}
+                    placeholder="Paste verification token"
+                    className="w-full px-3 py-2 rounded-lg bg-[#F7F7F3] border border-stone-300 text-xs text-[#111512]"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setErrorMsg(null);
+                        setIsLoading(true);
+                        try {
+                          const r = await fetch('/api/auth/verify-email', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ token: verificationToken.trim(), keepSignedIn }),
+                          });
+                          const d = await r.json();
+                          if (!r.ok || !d.success) {
+                            setErrorMsg(d.error?.message || 'Verification failed.');
+                            return;
+                          }
+                          onAuthSuccess(d.token || 'cookie-session', d.user);
+                          onClose();
+                        } catch {
+                          setErrorMsg('Network error during email verification.');
+                        } finally {
+                          setIsLoading(false);
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-lg bg-[#111512] text-white text-xs font-bold"
+                    >
+                      Verify &amp; sign in
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setErrorMsg(null);
+                        const r = await fetch('/api/auth/resend-verification', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ email: email.trim() }),
+                        });
+                        const d = await r.json();
+                        if (d.devVerificationToken) {
+                          setDevVerifyHint(d.devVerificationToken);
+                          setVerificationToken(d.devVerificationToken);
+                        }
+                        setSuccessMsg(d.message || 'Verification token refreshed.');
+                      }}
+                      className="px-3 py-2 rounded-lg bg-stone-100 text-[#111512] text-xs font-semibold"
+                    >
+                      Resend token
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {forgotPasswordOpen && !adminOnly && (
+                <div className="p-4 rounded-xl bg-white border border-stone-300 space-y-3">
+                  <div className="text-xs font-bold text-[#111512]">Reset password</div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setErrorMsg(null);
+                        const r = await fetch('/api/auth/forgot-password', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ email: email.trim() }),
+                        });
+                        const d = await r.json();
+                        if (!r.ok) {
+                          setErrorMsg(d.error?.message || 'Unable to request reset.');
+                          return;
+                        }
+                        if (d.devResetToken) {
+                          setDevResetHint(d.devResetToken);
+                          setResetTokenInput(d.devResetToken);
+                        }
+                        setSuccessMsg(d.message || 'Reset instructions prepared.');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-stone-100 border border-stone-300 text-xs font-semibold text-[#111512]"
+                    >
+                      Request reset token
+                    </button>
+                  </div>
+                  {devResetHint && (
+                    <p className="text-[11px] text-[#3B5611] bg-[#EAF4D3] border border-[#C5DF88] rounded-lg px-2.5 py-1.5 break-all">
+                      Dev reset token: <code>{devResetHint}</code>
+                    </p>
+                  )}
+                  <input
+                    type="text"
+                    value={resetTokenInput}
+                    onChange={(e) => setResetTokenInput(e.target.value)}
+                    placeholder="Reset token"
+                    className="w-full px-3 py-2 rounded-lg bg-[#F7F7F3] border border-stone-300 text-xs text-[#111512]"
+                  />
+                  <input
+                    type="password"
+                    value={newPasswordInput}
+                    onChange={(e) => setNewPasswordInput(e.target.value)}
+                    placeholder="New password (min 8 chars)"
+                    className="w-full px-3 py-2 rounded-lg bg-[#F7F7F3] border border-stone-300 text-xs text-[#111512]"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setErrorMsg(null);
+                      const r = await fetch('/api/auth/reset-password', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          token: resetTokenInput.trim(),
+                          newPassword: newPasswordInput,
+                        }),
+                      });
+                      const d = await r.json();
+                      if (!r.ok || !d.success) {
+                        setErrorMsg(d.error?.message || 'Password reset failed.');
+                        return;
+                      }
+                      setForgotPasswordOpen(false);
+                      setSuccessMsg(d.message || 'Password updated. You can now sign in.');
+                    }}
+                    className="px-3.5 py-2 rounded-lg bg-[#111512] text-white text-xs font-bold"
+                  >
+                    Update password
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
