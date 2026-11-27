@@ -905,6 +905,7 @@ export function App() {
             caseId={activeConsultationCase.id}
             token={authToken}
             currentUserName={authUser.full_name}
+            viewerRole="ADVOCATE"
             quote={activeConsultationQuote}
             documents={activeConsultationCase.documents}
             onEndCall={() => setActiveAdminView('console')}
@@ -1157,6 +1158,7 @@ export function App() {
             caseId={activeConsultationCase.id}
             token={authToken}
             currentUserName={authUser.full_name}
+            viewerRole="ADVOCATE"
             quote={activeConsultationQuote}
             documents={activeConsultationCase.documents}
             onEndCall={() => setActiveProView('bids')}
