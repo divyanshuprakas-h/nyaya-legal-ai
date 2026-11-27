@@ -1288,3 +1288,697 @@ export const ClientConversationPage: React.FC<ClientConversationPageProps> = ({
                     aria-checked={readAloud}
                     onClick={onToggleReadAloud}
                     className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 ${
+                      readAloud
+                        ? 'bg-[#C5F154] text-[#111512] border-[#C5F154]'
+                        : 'bg-white/5 text-[#E5E8E3] border-white/15'
+                    }`}
+                  >
+                    {readAloud ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                    <span>Read responses aloud: {readAloud ? 'On' : 'Off'}</span>
+                  </button>
+
+                  <select
+                    aria-label="Dictation and voice language"
+                    value={speechLang}
+                    onChange={(e) => onChangeSpeechLang(e.target.value as SpeechLang)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#141814] border border-white/15 text-xs text-white focus:outline-none focus:border-[#C5F154]"
+                  >
+                    <option value="en-IN">English (India)</option>
+                    <option value="hi-IN">Hindi (India)</option>
+                  </select>
+
+                  {speechOutputAvailable ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={!lastAssistantEntry}
+                        onClick={onReplayLastResponse}
+                        className="px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs text-[#E5E8E3] hover:bg-white/10 disabled:opacity-40"
+                      >
+                        Replay last reply
+                      </button>
+                      {isSpeaking && (
+                        <button
+                          type="button"
+                          onClick={onStopSpeaking}
+                          className="px-3 py-1.5 rounded-lg bg-white/10 border border-white/15 text-xs text-white"
+                        >
+                          Stop speaking
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-xs text-amber-300">
+                      Spoken playback is unavailable in this browser; written replies continue normally.
+                    </span>
+                  )}
+                </div>
+
+                <span className="text-[11px] text-[#A7ADA6]" aria-live="polite">
+                  {isListening
+                    ? 'Dictating... pause or click mic to edit in composer'
+                    : isSpeaking
+                      ? 'Reading aloud...'
+                      : micError || ''}
+                </span>
+              </div>
+            )}
+
+            {/* Message History */}
+            <div
+              ref={messagesContainerRef}
+              onScroll={handleMessagesScroll}
+              className="flex-1 overflow-y-auto px-4 sm:px-6 py-6"
+            >
+              <div className="max-w-3xl mx-auto space-y-4">
+                {draft.transcript.length === 0 && !streamingAssistantText && !ephemeralPausedReply ? (
+                  <div className="rounded-2xl border border-white/10 bg-[#101310] p-6 text-center text-sm text-[#A7ADA6]">
+                    Your conversation is empty. Write or attach a document below to begin.
+                  </div>
+                ) : (
+                  draft.transcript.map((entry) => {
+                    const isClient = entry.speaker === 'Client';
+                    return (
+                      <div
+                        key={entry.id}
+                        className={`rounded-2xl p-4 border ${
+                          isClient
+                            ? 'bg-[#171C17] border-[#C5F154]/25 ml-6 sm:ml-16'
+                            : 'bg-[#101210] border-white/10 mr-6 sm:mr-16'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[11px] text-[#A7ADA6] mb-1.5">
+                          <span className="font-semibold text-white">{entry.speaker}</span>
+                          <span>{entry.timestamp}</span>
+                        </div>
+                        <p className="text-sm text-[#F5F5F2] leading-relaxed whitespace-pre-wrap">
+                          {entry.text}
+                        </p>
+                      </div>
+                    );
+                  })
+                )}
+
+                {ephemeralPausedReply && (
+                  <div className="space-y-3">
+                    <div className="rounded-2xl p-4 border bg-[#171C17] border-amber-500/30 ml-6 sm:ml-16">
+                      <div className="flex items-center justify-between text-[11px] text-amber-200 mb-1.5">
+                        <span className="font-semibold">Client (not saved — transcription paused)</span>
+                        <span>{ephemeralPausedReply.timestamp}</span>
+                      </div>
+                      <p className="text-sm text-[#F5F5F2] leading-relaxed whitespace-pre-wrap">
+                        {ephemeralPausedReply.prompt}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl p-4 border bg-[#101210] border-amber-500/30 mr-6 sm:mr-16">
+                      <div className="flex items-center justify-between text-[11px] text-amber-200 mb-1.5">
+                        <span className="font-semibold">NYAYA Assistant (not saved — transcription paused)</span>
+                        <span>{ephemeralPausedReply.timestamp}</span>
+                      </div>
+                      <p className="text-sm text-[#F5F5F2] leading-relaxed whitespace-pre-wrap">
+                        {ephemeralPausedReply.reply}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {streamingAssistantText && (
+                  <div className="rounded-2xl p-4 border bg-[#101210] border-[#C5F154]/30 mr-6 sm:mr-16 space-y-2">
+                    <div className="flex items-center justify-between text-[11px] text-[#A7ADA6]">
+                      <span className="font-semibold text-[#C5F154]">NYAYA Assistant</span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={onSkipReveal}
+                          className="text-[#C8CEC7] hover:text-white underline"
+                        >
+                          Skip reveal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onStopGenerating}
+                          className="px-2 py-0.5 rounded bg-white/10 text-white font-semibold"
+                        >
+                          Stop generating
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-sm text-[#F5F5F2] leading-relaxed whitespace-pre-wrap">
+                      {streamingAssistantText}
+                      <span className="inline-block w-1.5 h-4 ml-0.5 align-middle bg-[#C5F154] animate-pulse" />
+                    </p>
+                  </div>
+                )}
+
+                {isAiLoading && !streamingAssistantText && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="rounded-2xl p-4 border border-white/10 bg-[#101210] mr-12 flex items-center justify-between gap-3 text-xs text-[#C5F154]"
+                  >
+                    <span>NYAYA is organizing a response...</span>
+                    <button
+                      type="button"
+                      onClick={onStopGenerating}
+                      className="px-2.5 py-1 rounded-lg bg-white/10 text-white font-semibold"
+                    >
+                      Stop generating
+                    </button>
+                  </div>
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+            </div>
+
+            {/* Live Dictation Banner in Write & listen */}
+            {mode === 'write-listen' && (isListening || isPaused) && (
+              <div className="shrink-0 border-t border-[#C5F154]/25 bg-[#101410] px-4 sm:px-6 py-2">
+                <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0 flex-1 text-[#E5E8E3]">
+                    <span className="text-[#C5F154] font-semibold mr-2">
+                      {isPaused
+                        ? `Dictation paused (${speechLang === 'hi-IN' ? 'Hindi' : 'English (India)'}):`
+                        : `Live dictation (${speechLang === 'hi-IN' ? 'Hindi' : 'English (India)'}):`}
+                    </span>
+                    <span className="text-[#F5F5F2]">{liveTranscript}</span>
+                    {interimTranscript && (
+                      <span className="text-[#A7ADA6] italic border-b border-dashed border-white/30">
+                        {liveTranscript ? ' ' : ''}
+                        {interimTranscript}
+                      </span>
+                    )}
+                    {!liveTranscript && !interimTranscript && (
+                      <span className="text-[#A7ADA6]">Speak now...</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isListening ? (
+                      <button
+                        type="button"
+                        onClick={onPauseListening}
+                        className="px-2.5 py-1 rounded-lg bg-white/10 text-white font-semibold"
+                      >
+                        Pause
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onResumeListening}
+                        className="px-2.5 py-1 rounded-lg bg-white/10 text-white font-semibold"
+                      >
+                        Resume
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onReviewVoiceTranscript}
+                      className="px-2.5 py-1 rounded-lg bg-[#C5F154] text-[#111512] font-bold"
+                    >
+                      Insert into box
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {renderDocumentContextBar()}
+
+            {/* Bottom-Anchored Composer */}
+            <form
+              onSubmit={handleComposerSubmit}
+              className="shrink-0 border-t border-white/10 bg-[#0B0D0B] px-3 sm:px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+            >
+              <div className="max-w-3xl mx-auto flex items-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label="Attach document"
+                  className="p-2.5 rounded-xl bg-white/5 border border-white/10 text-[#E5E8E3] hover:bg-white/10 shrink-0 focus-visible:outline-2 focus-visible:outline-[#C5F154]"
+                >
+                  <Paperclip className="w-4 h-4" />
+                </button>
+
+                {mode === 'write-listen' && (
+                  <button
+                    type="button"
+                    onClick={isListening ? onReviewVoiceTranscript : onStartListening}
+                    aria-label={isListening ? 'Finish dictation and edit' : 'Start dictation'}
+                    aria-pressed={isListening}
+                    className={`p-2.5 rounded-xl border shrink-0 focus-visible:outline-2 focus-visible:outline-[#C5F154] ${
+                      isListening
+                        ? 'bg-[#C5F154] text-[#111512] border-[#C5F154]'
+                        : 'bg-white/5 border-white/10 text-[#E5E8E3] hover:bg-white/10'
+                    }`}
+                  >
+                    {isListening ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                  </button>
+                )}
+
+                <textarea
+                  ref={composerRef}
+                  rows={2}
+                  value={composerText}
+                  onChange={(e) => setComposerText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      handleComposerSubmit(e);
+                    }
+                  }}
+                  placeholder="Explain what happened, key dates, or ask a question..."
+                  aria-label="Message NYAYA Assistant"
+                  className="flex-1 px-3.5 py-2.5 rounded-xl bg-[#141714] border border-white/15 text-sm text-white placeholder-[#889087] resize-none focus:outline-none focus:border-[#C5F154]"
+                />
+
+                <button
+                  type="submit"
+                  disabled={!composerText.trim() || isAiLoading}
+                  aria-label="Send message"
+                  className="px-4 py-2.5 rounded-xl bg-[#C5F154] text-[#111512] font-bold text-xs hover:bg-[#d2f772] disabled:opacity-40 inline-flex items-center gap-1.5 shrink-0 focus-visible:outline-2 focus-visible:outline-white"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Send</span>
+                </button>
+              </div>
+            </form>
+          </>
+        )}
+      </div>
+
+      {/* Slide-Over Side Drawer: Transcript | Case Notes | Documents */}
+      {drawerTab && (
+        <div className="fixed inset-0 z-[60] flex justify-end">
+          <div className="fixed inset-0 bg-black/60" onClick={() => setDrawerTab(null)} />
+          <aside
+            aria-label="Case working drawer"
+            className="relative w-full max-w-md bg-[#111412] border-l border-white/15 text-[#F5F5F2] h-full flex flex-col z-10"
+          >
+            <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between gap-2">
+              <div role="tablist" className="flex items-center gap-1">
+                {(['transcript', 'notes', 'documents'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    role="tab"
+                    aria-selected={drawerTab === tab}
+                    onClick={() => setDrawerTab(tab)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize ${
+                      drawerTab === tab
+                        ? 'bg-[#C5F154] text-[#111512]'
+                        : 'text-[#A7ADA6] hover:text-white hover:bg-white/5'
+                    }`}
+                  >
+                    {tab === 'notes' ? 'Case notes' : tab}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerTab(null)}
+                aria-label="Close drawer"
+                className="p-1.5 rounded-lg text-[#A7ADA6] hover:text-white hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              {drawerTab === 'transcript' && (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-[#A7ADA6]">Private working record</span>
+                    <button
+                      type="button"
+                      onClick={onToggleTranscriptionPaused}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                        transcriptionPaused
+                          ? 'bg-amber-950/60 border-amber-500/40 text-amber-200'
+                          : 'bg-white/5 border-white/15 text-[#E5E8E3]'
+                      }`}
+                    >
+                      {transcriptionPaused ? 'Resume transcription' : 'Pause transcription'}
+                    </button>
+                  </div>
+
+                  {draft.transcript.map((entry) => {
+                    const isEditing = editingEntryId === entry.id;
+                    return (
+                      <div key={entry.id} className="rounded-xl bg-[#090B09] border border-white/10 p-3 space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] text-[#A7ADA6]">
+                          <span>
+                            <strong className="text-white">{entry.speaker}</strong> · {entry.timestamp}
+                            {entry.edited ? ' (Edited)' : ''}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label="Edit transcript entry"
+                              onClick={() => {
+                                setEditingEntryId(entry.id);
+                                setEditingEntryText(entry.text);
+                              }}
+                              className="p-1 hover:text-white"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Remove transcript entry"
+                              onClick={() => onRemoveTranscriptEntry(entry.id)}
+                              className="p-1 hover:text-red-300"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        {isEditing ? (
+                          <div className="space-y-2">
+                            <textarea
+                              rows={3}
+                              value={editingEntryText}
+                              onChange={(e) => setEditingEntryText(e.target.value)}
+                              className="w-full p-2 rounded-lg bg-[#141714] border border-white/20 text-xs text-white"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingEntryId(null)}
+                                className="text-xs text-[#A7ADA6]"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (editingEntryText.trim()) {
+                                    onEditTranscriptEntry(entry.id, editingEntryText.trim());
+                                  }
+                                  setEditingEntryId(null);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-[#C5F154] text-[#111512] text-xs font-bold inline-flex items-center gap-1"
+                              >
+                                <Check className="w-3 h-3" /> Save
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-[#E5E8E3] leading-relaxed whitespace-pre-wrap">{entry.text}</p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+
+              {drawerTab === 'notes' && (
+                <div className="space-y-3.5">
+                  <div className="text-xs text-[#C5F154] font-semibold">
+                    Private draft — not shared
+                  </div>
+                  <div>
+                    <label htmlFor="drawer-title" className="block text-xs font-semibold mb-1">
+                      Case title
+                    </label>
+                    <input
+                      id="drawer-title"
+                      type="text"
+                      value={draft.title}
+                      onChange={(e) => onUpdateDraft({ title: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl bg-[#090B09] border border-white/15 text-xs text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label htmlFor="drawer-cat" className="block text-xs font-semibold mb-1">
+                        Category
+                      </label>
+                      <select
+                        id="drawer-cat"
+                        value={draft.category}
+                        onChange={(e) => onUpdateDraft({ category: e.target.value })}
+                        className="w-full px-2.5 py-2 rounded-xl bg-[#090B09] border border-white/15 text-xs text-white"
+                      >
+                        {CLIENT_CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="drawer-city" className="block text-xs font-semibold mb-1">
+                        City
+                      </label>
+                      <input
+                        id="drawer-city"
+                        type="text"
+                        value={draft.jurisdiction}
+                        onChange={(e) => onUpdateDraft({ jurisdiction: e.target.value })}
+                        className="w-full px-2.5 py-2 rounded-xl bg-[#090B09] border border-white/15 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label htmlFor="drawer-notes" className="block text-xs font-semibold mb-1">
+                      Working summary &amp; facts
+                    </label>
+                    <textarea
+                      id="drawer-notes"
+                      rows={4}
+                      value={draft.caseNotes}
+                      onChange={(e) => onUpdateDraft({ caseNotes: e.target.value, summary: e.target.value })}
+                      className="w-full p-3 rounded-xl bg-[#090B09] border border-white/15 text-xs text-white leading-relaxed"
+                    />
+                  </div>
+
+                  {/* Consolidated Structured Case Summary */}
+                  <div className="pt-2 border-t border-white/10 space-y-2.5">
+                    <div className="text-xs font-bold text-[#C5F154]">
+                      Consolidated Case Summary (Client-editable)
+                    </div>
+                    {(
+                      [
+                        ['whatHappened', 'What happened'],
+                        ['datesAndLocation', 'Relevant dates & location'],
+                        ['peopleOrOrgs', 'People or organizations involved'],
+                        ['noticesAmountsRefs', 'Notices, documents, amounts & reference numbers'],
+                        ['stepsTaken', 'Steps already taken'],
+                        ['clientGoal', 'What you want help with'],
+                        ['unknownsToCheck', 'Important unknowns or dates to check'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <div key={key}>
+                        <label
+                          htmlFor={`summary-${key}`}
+                          className="block text-[11px] font-semibold text-[#C8CEC7] mb-1"
+                        >
+                          {label}
+                        </label>
+                        <textarea
+                          id={`summary-${key}`}
+                          rows={2}
+                          placeholder="Unknown — add or verify"
+                          value={draft.structuredSummary?.[key] || ''}
+                          onChange={(e) =>
+                            onUpdateDraft({
+                              structuredSummary: {
+                                whatHappened: draft.structuredSummary?.whatHappened || '',
+                                datesAndLocation: draft.structuredSummary?.datesAndLocation || '',
+                                peopleOrOrgs: draft.structuredSummary?.peopleOrOrgs || '',
+                                noticesAmountsRefs: draft.structuredSummary?.noticesAmountsRefs || '',
+                                stepsTaken: draft.structuredSummary?.stepsTaken || '',
+                                clientGoal: draft.structuredSummary?.clientGoal || '',
+                                unknownsToCheck: draft.structuredSummary?.unknownsToCheck || '',
+                                documentDerivedNotes: draft.structuredSummary?.documentDerivedNotes || '',
+                                [key]: e.target.value,
+                              },
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-[#090B09] border border-white/15 text-xs text-white placeholder-[#6F766E]"
+                        />
+                      </div>
+                    ))}
+
+                    {draft.structuredSummary?.documentDerivedNotes && (
+                      <div>
+                        <div className="text-[11px] font-semibold text-amber-200 mb-1">
+                          Details extracted from documents (separate from client facts)
+                        </div>
+                        <p className="p-2.5 rounded-lg bg-[#090B09] border border-amber-500/30 text-[11px] text-[#E5E8E3] whitespace-pre-wrap">
+                          {draft.structuredSummary.documentDerivedNotes}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {drawerTab === 'documents' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-[#A7ADA6]">
+                      Saved to My documents · {draft.title || 'Private draft'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-3 py-1.5 rounded-lg bg-[#C5F154] text-[#111512] text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      <Paperclip className="w-3 h-3" /> Add
+                    </button>
+                  </div>
+
+                  {caseDocs.length === 0 ? (
+                    <p className="text-xs text-[#A7ADA6] py-4">No files attached to this draft yet.</p>
+                  ) : (
+                    caseDocs.map((doc) => (
+                      <div key={doc.id} className="rounded-xl bg-[#090B09] border border-white/10 p-3 space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-white truncate">{doc.name}</div>
+                            <div className="text-[11px] text-[#A7ADA6]">
+                              {doc.fileType.toUpperCase()} · {formatBytes(doc.sizeBytes)} ·{' '}
+                              {doc.status === 'ready'
+                                ? 'Text extracted'
+                                : doc.status === 'uploading'
+                                  ? 'Uploading...'
+                                  : doc.status === 'processing'
+                                    ? 'Extracting...'
+                                    : 'Failed'}
+                            </div>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/10 text-[#C5F154]">
+                            {doc.sharingStatus === 'PRIVATE' ? 'Private' : 'Shared'}
+                          </span>
+                        </div>
+                        {doc.errorMessage && (
+                          <p className="text-[11px] text-red-300">{doc.errorMessage}</p>
+                        )}
+                        <div className="flex items-center gap-2">
+                          {doc.status === 'ready' && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewDoc(doc)}
+                              className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/15 text-[11px] font-semibold text-white inline-flex items-center gap-1"
+                            >
+                              <Eye className="w-3 h-3" /> Preview
+                            </button>
+                          )}
+                          {doc.status === 'error' && (
+                            <button
+                              type="button"
+                              onClick={() => onRetryUpload(doc.id)}
+                              className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/15 text-[11px] font-semibold text-white inline-flex items-center gap-1"
+                            >
+                              <RotateCcw className="w-3 h-3" /> Retry
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onRemoveDocument(doc.id)}
+                            className="px-2.5 py-1 rounded-lg text-[11px] text-red-300 hover:bg-red-950/40 inline-flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" /> Remove
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {showClosingWrapUp && (
+        <div
+          className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/75"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="closing-wrapup-title"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-[#111412] border border-white/15 text-[#F5F5F2] shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="closing-wrapup-title" className="font-display text-base font-bold text-white">
+                  Conversation wrap-up
+                </h3>
+                <p className="text-xs text-[#A7ADA6] mt-0.5">
+                  Your notes and transcript remain saved as a private draft.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowClosingWrapUp(false)}
+                aria-label="Keep talking"
+                className="p-1.5 rounded-lg text-[#A7ADA6] hover:text-white hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-[#090B09] border border-white/10 p-3.5 space-y-2 text-xs">
+              <div>
+                <span className="text-[#A7ADA6] font-semibold">What happened: </span>
+                <span className="text-[#F5F5F2]">
+                  {draft.structuredSummary?.whatHappened || draft.caseNotes || 'Not recorded yet'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#A7ADA6] font-semibold">Dates &amp; location: </span>
+                <span className="text-[#F5F5F2]">
+                  {draft.structuredSummary?.datesAndLocation || draft.jurisdiction || 'Unknown'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#A7ADA6] font-semibold">Important unknowns: </span>
+                <span className="text-[#F5F5F2]">
+                  {draft.structuredSummary?.unknownsToCheck ||
+                    'Verify exact dates, notice/reference numbers, and deadlines with an advocate.'}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-[#161B15] border border-[#C5F154]/25 p-3 text-xs text-[#E5E8E3] leading-relaxed">
+              <strong className="text-[#C5F154]">Reminder:</strong> NYAYA provides educational information and helps organize your notes. It is not a lawyer and does not provide formal legal advice or promise outcomes. Nothing is shared with advocates until you review and confirm sharing.
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowClosingWrapUp(false)}
+                className="px-3.5 py-2 rounded-xl bg-white/10 text-xs font-semibold text-white hover:bg-white/15"
+              >
+                Keep talking
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowClosingWrapUp(false);
+                  onCloseModeSession();
+                }}
+                className="px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 text-xs font-semibold text-[#E5E8E3] hover:bg-white/15"
+              >
+                Save &amp; close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowClosingWrapUp(false);
+                  onCloseModeSession();
+                  onProceedToReviewShare();
+                }}
+                className="px-4 py-2 rounded-xl bg-[#C5F154] text-[#111512] text-xs font-bold hover:bg-[#d2f772]"
+              >
+                Review &amp; share case
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {renderDocPreviewModal()}
+    </div>
+  );
+};
