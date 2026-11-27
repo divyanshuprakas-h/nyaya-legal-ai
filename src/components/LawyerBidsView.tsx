@@ -7,6 +7,9 @@ import {
   GraduationCap,
   Scale,
   MapPin,
+  ShieldCheck,
+  Lock,
+  ArrowRight,
 } from 'lucide-react';
 import { LegalCase, UserRole } from '../types';
 import { NYAYA_THEME } from './NyayaTheme';
@@ -50,6 +53,25 @@ export const LawyerBidsView: React.FC<LawyerBidsViewProps> = ({
           >
             Browse Case Radar
           </button>
+        </div>
+
+        {/* Consultation Room Security & Gating Protocol Banner */}
+        <div className="p-4 rounded-2xl bg-white border border-stone-200 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-8 h-8 rounded-xl bg-[#EAF4D3] text-[#24370A] flex items-center justify-center shrink-0 mt-0.5">
+              <ShieldCheck className="w-4 h-4 text-[#3B5611]" aria-hidden="true" />
+            </div>
+            <div className="text-xs space-y-0.5">
+              <div className="font-bold text-[#111512]">Consultation Room Access Protocol</div>
+              <p className="text-[#596058] leading-relaxed">
+                As per privacy &amp; Bar Council compliance, real-time video consultation unlocks automatically once the citizen reviews and accepts your proposal.
+              </p>
+            </div>
+          </div>
+          <span className={`text-[11px] px-2.5 py-1 rounded-full font-semibold shrink-0 ${NYAYA_THEME.badgeVerified} inline-flex items-center gap-1`}>
+            <Lock className="w-3 h-3 text-[#3B5611]" />
+            <span>Escrow Protected</span>
+          </span>
         </div>
 
         {relevantCases.length === 0 ? (
@@ -140,6 +162,42 @@ export const LawyerBidsView: React.FC<LawyerBidsViewProps> = ({
                           )}
                         </div>
                       )}
+
+                      {/* Proposal Lifecycle Progress Tracker */}
+                      <div className="pt-2 flex items-center gap-2 text-[11px]">
+                        <span className="inline-flex items-center gap-1 text-[#24370A] font-semibold">
+                          <CheckCircle2 className="w-3 h-3 text-[#3B5611]" />
+                          <span>Submitted</span>
+                        </span>
+                        <ArrowRight className="w-3 h-3 text-stone-400" />
+                        <span className={`inline-flex items-center gap-1 ${
+                          isAccepted
+                            ? 'text-[#24370A] font-semibold'
+                            : isRejected
+                              ? 'text-stone-400 line-through'
+                              : 'text-amber-900 font-semibold'
+                        }`}>
+                          {isAccepted ? (
+                            <CheckCircle2 className="w-3 h-3 text-[#3B5611]" />
+                          ) : isRejected ? (
+                            <Clock className="w-3 h-3 text-stone-400" />
+                          ) : (
+                            <Clock className="w-3 h-3 text-amber-700 animate-pulse" />
+                          )}
+                          <span>Client Review</span>
+                        </span>
+                        <ArrowRight className="w-3 h-3 text-stone-400" />
+                        <span className={`inline-flex items-center gap-1 ${
+                          isAccepted ? 'text-[#24370A] font-semibold' : 'text-stone-400'
+                        }`}>
+                          {isAccepted ? (
+                            <Video className="w-3 h-3 text-[#3B5611]" />
+                          ) : (
+                            <Lock className="w-3 h-3 text-stone-400" />
+                          )}
+                          <span>{isAccepted ? 'Room Unlocked' : 'Gated Room'}</span>
+                        </span>
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
