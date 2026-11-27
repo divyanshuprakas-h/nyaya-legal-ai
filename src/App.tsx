@@ -99,6 +99,7 @@ export function App() {
   // Navigation & Workspace State
   const [activeClientView, setActiveClientView] = useState<'voice' | 'history' | 'dossier' | 'proposals' | 'video'>('voice');
   const [activeProView, setActiveProView] = useState<'radar' | 'bids' | 'statutes' | 'video' | 'profile'>('radar');
+  const [selectedStatuteQuery, setSelectedStatuteQuery] = useState<string>('');
   const [activeAdminView, setActiveAdminView] = useState<'console' | 'radar' | 'statutes' | 'video'>('console');
 
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
@@ -1050,7 +1051,10 @@ export function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveProView('statutes')}
+                onClick={() => {
+                  setSelectedStatuteQuery('');
+                  setActiveProView('statutes');
+                }}
                 className={NYAYA_THEME.navTab(activeProView === 'statutes')}
               >
                 <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1123,6 +1127,10 @@ export function App() {
               setActiveConsultationCaseId(c.id);
               setActiveProView('video');
             }}
+            onSelectStatute={(sec) => {
+              setSelectedStatuteQuery(sec);
+              setActiveProView('statutes');
+            }}
             userRole={authUser.role}
             currentUserId={authUser.id}
             kycStatus={authUser.kyc_status}
@@ -1140,7 +1148,9 @@ export function App() {
             onGoToRadar={() => setActiveProView('radar')}
           />
         )}
-        {activeProView === 'statutes' && <StatutoryRAGView />}
+        {activeProView === 'statutes' && (
+          <StatutoryRAGView initialQuery={selectedStatuteQuery} />
+        )}
         {activeProView === 'profile' && <ProviderProfilePanel user={authUser} />}
         {activeProView === 'video' && hasUnlockedVideoRoom && activeConsultationCase && (
           <VideoConsultationRoom

@@ -13,6 +13,7 @@ import {
   Calendar,
   List,
   Eye,
+  BookOpen,
 } from 'lucide-react';
 import { LegalCase, UserRole } from '../types';
 import { NYAYA_THEME } from './NyayaTheme';
@@ -35,6 +36,7 @@ interface BrowseCasesRadarProps {
     }
   ) => Promise<{ ok: boolean; error?: string }>;
   onJoinVideoRoom: (caseItem: LegalCase) => void;
+  onSelectStatute?: (statute: string) => void;
   userRole: UserRole;
   currentUserId?: string;
   kycStatus: 'PENDING' | 'VERIFIED' | 'REJECTED';
@@ -44,6 +46,7 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
   cases,
   onSubmitBid,
   onJoinVideoRoom,
+  onSelectStatute,
   userRole,
   currentUserId,
   kycStatus,
@@ -369,18 +372,38 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
             </div>
 
             <div className={`${NYAYA_THEME.card} p-5 space-y-2.5`}>
-              <div className="text-[11px] text-[#596058] uppercase font-bold tracking-wider">
-                Tagged Statutes (Verify Applicability Independently)
+              <div className="flex items-center justify-between">
+                <div className="text-[11px] text-[#596058] uppercase font-bold tracking-wider">
+                  Tagged Statutes (Verify Applicability Independently)
+                </div>
+                {onSelectStatute && (
+                  <span className="text-[11px] text-[#596058] hidden sm:inline">
+                    Click any citation to inspect in Bare Acts
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
-                {selectedCase.statutoryCitations.map((sec, i) => (
-                  <span
-                    key={i}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${NYAYA_THEME.badgeVerified}`}
-                  >
-                    {sec}
-                  </span>
-                ))}
+                {selectedCase.statutoryCitations.map((sec, i) =>
+                  onSelectStatute ? (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => onSelectStatute(sec)}
+                      title={`View ${sec} in Bare Acts library`}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${NYAYA_THEME.badgeVerified} hover:bg-[#D6E3BC] hover:border-[#A2B877] transition inline-flex items-center gap-1 cursor-pointer`}
+                    >
+                      <BookOpen className="w-3 h-3 text-[#3B5611]" aria-hidden="true" />
+                      <span>{sec}</span>
+                    </button>
+                  ) : (
+                    <span
+                      key={i}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${NYAYA_THEME.badgeVerified}`}
+                    >
+                      {sec}
+                    </span>
+                  )
+                )}
               </div>
             </div>
 

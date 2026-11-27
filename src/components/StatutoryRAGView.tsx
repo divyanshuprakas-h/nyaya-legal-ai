@@ -3,8 +3,12 @@ import { Search, ExternalLink, AlertTriangle, BookOpen, Calendar, CheckCircle2 }
 import { VERIFIED_STATUTES } from '../data/statutes';
 import { NYAYA_THEME } from './NyayaTheme';
 
-export const StatutoryRAGView: React.FC = () => {
-  const [filter, setFilter] = useState('');
+interface StatutoryRAGViewProps {
+  initialQuery?: string;
+}
+
+export const StatutoryRAGView: React.FC<StatutoryRAGViewProps> = ({ initialQuery = '' }) => {
+  const [filter, setFilter] = useState(initialQuery);
   const [selectedAct, setSelectedAct] = useState<string>('ALL');
 
   const actOptions = [
