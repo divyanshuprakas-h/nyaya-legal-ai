@@ -3951,8 +3951,8 @@ app.delete('/api/account', authenticate, (req, res) => {
   }
 });
 
-// Serve built frontend in production
-if (IS_PROD) {
+// Serve built frontend in production (non-Vercel standalone Node)
+if (IS_PROD && !process.env.VERCEL) {
   const distDir = path.join(__dirname, '../dist');
   if (fs.existsSync(path.join(distDir, 'index.html'))) {
     app.use(express.static(distDir));
@@ -3963,6 +3963,10 @@ if (IS_PROD) {
   }
 }
 
-app.listen(PORT, () => {
-  logEvent('info', 'SERVER_STARTED', { port: PORT, env: IS_PROD ? 'production' : 'development' });
-});
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    logEvent('info', 'SERVER_STARTED', { port: PORT, env: IS_PROD ? 'production' : 'development' });
+  });
+}
+
+export default app;

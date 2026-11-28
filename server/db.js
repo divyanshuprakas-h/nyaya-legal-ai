@@ -9,7 +9,9 @@ const __dirname = path.dirname(__filename);
 
 const dbPath = process.env.DB_PATH
   ? path.resolve(process.env.DB_PATH)
-  : path.join(__dirname, 'nyaya.db');
+  : process.env.VERCEL
+    ? path.join('/tmp', 'nyaya.db')
+    : path.join(__dirname, 'nyaya.db');
 const db = new Database(dbPath);
 
 // Enable foreign keys and WAL mode for concurrency
