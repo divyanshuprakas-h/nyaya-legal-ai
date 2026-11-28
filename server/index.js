@@ -134,12 +134,43 @@ app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', env: IS_PROD ? 'production' : 'development', uptimeSec: Math.round(process.uptime()) });
 });
 
+function isEmailConfigured() {
+  return Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
+}
+
+async function sendTransactionalEmail({ to, subject, text }) {
+  if (!isEmailConfigured()) return false;
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: process.env.EMAIL_FROM,
+      to: [to],
+      subject,
+      text,
+    }),
+  });
+  return res.ok;
+}
+
 app.get('/api/ready', (_req, res) => {
   try {
     db.prepare('SELECT 1 AS ok').get();
-    return res.json({
-      status: 'ready',
-      db: 'ok',
+    const isEphemeralVercelSqlite = Boolean(process.env.VERCEL && !process.env.DATABASE_URL);
+    const emailConfigured = isEmailConfigured();
+    const aiConfigured = Boolean(
+      dynamicConfig.geminiKey || process.env.GEMINI_API_KEY || dynamicConfig.openaiKey || process.env.OPENAI_API_KEY
+    );
+
+    const status = IS_PROD && isEphemeralVercelSqlite ? 'not_ready' : 'ready';
+    return res.status(status === 'ready' ? 200 : 503).json({
+      status,
+      db: isEphemeralVercelSqlite ? 'ephemeral_sqlite_blocked_for_prod' : 'ok',
+      emailConfigured,
+      aiConfigured,
       features: {
         demoPaymentsEnabled: ENABLE_DEMO_PAYMENTS,
         liveVideoEnabled: ENABLE_LIVE_VIDEO,
@@ -588,7 +619,7 @@ const registerSchema = z.object({
   keepSignedIn: z.boolean().optional(),
 });
 
-app.post('/api/auth/register', authLimiter, enforceHttpsInProd, (req, res) => {
+app.post('/api/auth/register', authLimiter, enforceHttpsInProd, async (req, res) => {
   try {
     const parsed = registerSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -659,6 +690,24 @@ app.post('/api/auth/register', authLimiter, enforceHttpsInProd, (req, res) => {
       VALUES (?, ?, ?, ?, ?)
     `).run(generateId('evt'), userId, tokenHash, now + 24 * 60 * 60 * 1000, now);
 
+    if (IS_PROD && !isEmailConfigured()) {
+      return res.status(503).json({
+        success: false,
+        error: {
+          code: 'EMAIL_DELIVERY_NOT_CONFIGURED',
+          message: 'Email verification delivery is not configured on this server yet.',
+        },
+      });
+    }
+
+    if (isEmailConfigured()) {
+      await sendTransactionalEmail({
+        to: email.toLowerCase(),
+        subject: 'Verify your NYAYA account email',
+        text: `Your NYAYA verification token is:\n\n${rawVerifyToken}\n\nOr open: ${PUBLIC_APP_ORIGIN}/?verify_token=${rawVerifyToken}\n\nThis token expires in 24 hours.`,
+      }).catch(() => {});
+    }
+
     return res.status(201).json({
       success: true,
       requiresEmailVerification: true,
@@ -725,7 +774,7 @@ app.post('/api/auth/verify-email', authLimiter, enforceHttpsInProd, (req, res) =
   }
 });
 
-app.post('/api/auth/resend-verification', authLimiter, enforceHttpsInProd, (req, res) => {
+app.post('/api/auth/resend-verification', authLimiter, enforceHttpsInProd, async (req, res) => {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
     if (!email) {
@@ -749,6 +798,14 @@ app.post('/api/auth/resend-verification', authLimiter, enforceHttpsInProd, (req,
       VALUES (?, ?, ?, ?, ?)
     `).run(generateId('evt'), user.id, tokenHash, now + 24 * 60 * 60 * 1000, now);
 
+    if (isEmailConfigured()) {
+      await sendTransactionalEmail({
+        to: email,
+        subject: 'Verify your NYAYA account email',
+        text: `Your NYAYA verification token is:\n\n${rawVerifyToken}\n\nThis token expires in 24 hours.`,
+      }).catch(() => {});
+    }
+
     return res.json({
       success: true,
       message: 'If an unverified account exists for that email, a fresh verification token has been issued.',
@@ -759,7 +816,7 @@ app.post('/api/auth/resend-verification', authLimiter, enforceHttpsInProd, (req,
   }
 });
 
-app.post('/api/auth/forgot-password', authLimiter, enforceHttpsInProd, (req, res) => {
+app.post('/api/auth/forgot-password', authLimiter, enforceHttpsInProd, async (req, res) => {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
     if (!email) {
@@ -779,6 +836,14 @@ app.post('/api/auth/forgot-password', authLimiter, enforceHttpsInProd, (req, res
       INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, created_at)
       VALUES (?, ?, ?, ?, ?)
     `).run(generateId('prt'), user.id, tokenHash, now + 60 * 60 * 1000, now);
+
+    if (isEmailConfigured()) {
+      await sendTransactionalEmail({
+        to: email,
+        subject: 'Reset your NYAYA password',
+        text: `Your NYAYA password reset token is:\n\n${rawResetToken}\n\nThis token expires in 1 hour.`,
+      }).catch(() => {});
+    }
 
     return res.json({
       success: true,
