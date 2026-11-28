@@ -9,17 +9,14 @@ export const JWT_SECRET =
       })()
     : 'nyaya_jwt_dev_secret_2026_strict');
 
-export const ADMIN_REAUTH_WINDOW_MS = 10 * 60 * 1000; // 10 minutes for sensitive admin actions
+export const ADMIN_REAUTH_WINDOW_MS = 10 * 60 * 1000;
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
-/**
- * Verifies HttpOnly session cookie (nyaya_session) or Bearer JWT, validates the
- * server-side session record (revocation, inactivity timeout, max lifetime),
- * and hydrates req.user + req.session from SQLite.
- */
-export function authenticate(req, res, next) {
+export async function authenticate(req, res, next) {
   try {
+    await db.ensureDbReady();
+
     let token = req.cookies?.nyaya_session || null;
     let usedCookie = Boolean(token);
 
@@ -38,7 +35,6 @@ export function authenticate(req, res, next) {
       });
     }
 
-    // CSRF protection for cookie-authenticated state-changing requests
     if (usedCookie && !SAFE_METHODS.has(req.method)) {
       const csrfCookie = req.cookies?.nyaya_csrf;
       const csrfHeader = req.headers['x-csrf-token'];
@@ -60,7 +56,7 @@ export function authenticate(req, res, next) {
       });
     }
 
-    const session = db.prepare('SELECT * FROM sessions WHERE id = ?').get(decoded.sid);
+    const session = await db.queryOne('SELECT * FROM sessions WHERE id = ?', [decoded.sid]);
     if (!session || session.user_id !== decoded.id) {
       return res.status(401).json({
         success: false,
@@ -75,10 +71,10 @@ export function authenticate(req, res, next) {
       });
     }
 
-    if (now > session.expires_at) {
-      db.prepare("UPDATE sessions SET revoked_at = ?, revoke_reason = 'MAX_LIFETIME_EXCEEDED' WHERE id = ? AND revoked_at IS NULL").run(
-        now,
-        session.id
+    if (now > Number(session.expires_at)) {
+      await db.execute(
+        "UPDATE sessions SET revoked_at = ?, revoke_reason = 'MAX_LIFETIME_EXCEEDED' WHERE id = ? AND revoked_at IS NULL",
+        [now, session.id]
       );
       return res.status(401).json({
         success: false,
@@ -86,10 +82,10 @@ export function authenticate(req, res, next) {
       });
     }
 
-    if (now - session.last_activity_at > session.inactivity_ms) {
-      db.prepare("UPDATE sessions SET revoked_at = ?, revoke_reason = 'INACTIVITY_TIMEOUT' WHERE id = ? AND revoked_at IS NULL").run(
-        now,
-        session.id
+    if (now - Number(session.last_activity_at) > Number(session.inactivity_ms)) {
+      await db.execute(
+        "UPDATE sessions SET revoked_at = ?, revoke_reason = 'INACTIVITY_TIMEOUT' WHERE id = ? AND revoked_at IS NULL",
+        [now, session.id]
       );
       return res.status(401).json({
         success: false,
@@ -97,16 +93,15 @@ export function authenticate(req, res, next) {
       });
     }
 
-    const user = db
-      .prepare(
-        'SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, auth_provider, email_verified, is_demo, is_disabled FROM users WHERE id = ?'
-      )
-      .get(decoded.id);
+    const user = await db.queryOne(
+      'SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, auth_provider, email_verified, is_demo, is_disabled FROM users WHERE id = ?',
+      [decoded.id]
+    );
 
     if (!user || user.is_disabled) {
-      db.prepare("UPDATE sessions SET revoked_at = ?, revoke_reason = 'ACCOUNT_DISABLED' WHERE id = ? AND revoked_at IS NULL").run(
-        now,
-        session.id
+      await db.execute(
+        "UPDATE sessions SET revoked_at = ?, revoke_reason = 'ACCOUNT_DISABLED' WHERE id = ? AND revoked_at IS NULL",
+        [now, session.id]
       );
       return res.status(401).json({
         success: false,
@@ -122,9 +117,9 @@ export function authenticate(req, res, next) {
     }
 
     if (user.role !== session.role) {
-      db.prepare("UPDATE sessions SET revoked_at = ?, revoke_reason = 'ROLE_CHANGED' WHERE id = ? AND revoked_at IS NULL").run(
-        now,
-        session.id
+      await db.execute(
+        "UPDATE sessions SET revoked_at = ?, revoke_reason = 'ROLE_CHANGED' WHERE id = ? AND revoked_at IS NULL",
+        [now, session.id]
       );
       return res.status(401).json({
         success: false,
@@ -132,9 +127,8 @@ export function authenticate(req, res, next) {
       });
     }
 
-    // Update inactivity sliding window on active requests without ever extending expires_at
-    if (now - session.last_activity_at > 15000) {
-      db.prepare('UPDATE sessions SET last_activity_at = ? WHERE id = ?').run(now, session.id);
+    if (now - Number(session.last_activity_at) > 15000) {
+      await db.execute('UPDATE sessions SET last_activity_at = ? WHERE id = ?', [now, session.id]);
       session.last_activity_at = now;
     }
 
@@ -153,9 +147,6 @@ export function authenticate(req, res, next) {
   }
 }
 
-/**
- * Role-Based Access Control (RBAC) enforcement middleware.
- */
 export function requireRole(...allowedRoles) {
   return (req, res, next) => {
     if (!req.user) {
@@ -179,9 +170,6 @@ export function requireRole(...allowedRoles) {
   };
 }
 
-/**
- * Requires recent password reauthentication for sensitive Admin actions.
- */
 export function requireAdminReauth(req, res, next) {
   if (!req.user || req.user.role !== 'ADMIN') {
     return res.status(403).json({
@@ -191,13 +179,13 @@ export function requireAdminReauth(req, res, next) {
   }
 
   const now = Date.now();
-  const reauthAt = req.session?.reauth_at || 0;
+  const reauthAt = Number(req.session?.reauth_at || 0);
   if (!reauthAt || now - reauthAt > ADMIN_REAUTH_WINDOW_MS) {
     return res.status(403).json({
       success: false,
       error: {
         code: 'REAUTH_REQUIRED',
-        message: 'Please re-enter your administrator password to confirm this sensitive action.',
+        message: 'Please re-enter your admin password to authorize this sensitive action.',
       },
     });
   }

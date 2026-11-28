@@ -17,6 +17,7 @@ import { OAuth2Client } from 'google-auth-library';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import OpenAI from 'openai';
 
+import { put as blobPut, get as blobGet, del as blobDel } from '@vercel/blob';
 import db, { generateId } from './db.js';
 import { authenticate, requireRole, requireAdminReauth, ADMIN_REAUTH_WINDOW_MS, JWT_SECRET } from './middleware/auth.js';
 
@@ -34,11 +35,31 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const ENABLE_DEMO_PAYMENTS = process.env.ENABLE_DEMO_PAYMENTS === 'true' || !IS_PROD;
 const ENABLE_LIVE_VIDEO = process.env.ENABLE_LIVE_VIDEO === 'true';
 
-const PUBLIC_APP_ORIGIN = process.env.PUBLIC_APP_ORIGIN || 'http://localhost:5173';
-const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || PUBLIC_APP_ORIGIN)
-  .split(',')
-  .map((o) => o.trim())
-  .filter(Boolean);
+const VERCEL_DERIVED_ORIGIN = process.env.VERCEL_PROJECT_PRODUCTION_URL
+  ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+  : process.env.VERCEL_URL
+    ? `https://${process.env.VERCEL_URL}`
+    : '';
+
+const PUBLIC_APP_ORIGIN =
+  process.env.PUBLIC_APP_ORIGIN ||
+  VERCEL_DERIVED_ORIGIN ||
+  'http://localhost:5173';
+
+const ALLOWED_ORIGINS = Array.from(
+  new Set(
+    [
+      ...(process.env.ALLOWED_ORIGINS || PUBLIC_APP_ORIGIN)
+        .split(',')
+        .map((o) => o.trim())
+        .filter(Boolean),
+      ...(process.env.VERCEL_URL ? [`https://${process.env.VERCEL_URL}`] : []),
+      ...(process.env.VERCEL_PROJECT_PRODUCTION_URL
+        ? [`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`]
+        : []),
+    ]
+  )
+);
 
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
@@ -56,10 +77,10 @@ function validateProductionConfig() {
   if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 24) {
     errors.push('JWT_SECRET must be set and at least 24 characters in production.');
   }
-  if (!process.env.PUBLIC_APP_ORIGIN) {
+  if (!process.env.PUBLIC_APP_ORIGIN && !VERCEL_DERIVED_ORIGIN) {
     errors.push('PUBLIC_APP_ORIGIN must be explicitly configured in production.');
   }
-  if (!process.env.ALLOWED_ORIGINS || ALLOWED_ORIGINS.length === 0) {
+  if ((!process.env.ALLOWED_ORIGINS && !VERCEL_DERIVED_ORIGIN) || ALLOWED_ORIGINS.length === 0) {
     errors.push('ALLOWED_ORIGINS must be explicitly configured in production.');
   }
   if (GOOGLE_CLIENT_ID && (!GOOGLE_CLIENT_SECRET || !GOOGLE_REDIRECT_URI)) {
@@ -127,10 +148,18 @@ app.use(
   })
 );
 app.use(cookieParser());
+app.use('/api', async (_req, _res, next) => {
+  try {
+    await db.ensureDbReady();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', async (_req, res) => {
   res.json({ status: 'ok', env: IS_PROD ? 'production' : 'development', uptimeSec: Math.round(process.uptime()) });
 });
 
@@ -156,19 +185,25 @@ async function sendTransactionalEmail({ to, subject, text }) {
   return res.ok;
 }
 
-app.get('/api/ready', (_req, res) => {
+app.get('/api/ready', async (_req, res) => {
   try {
-    db.prepare('SELECT 1 AS ok').get();
-    const isEphemeralVercelSqlite = Boolean(process.env.VERCEL && !process.env.DATABASE_URL);
+    await db.queryOne('SELECT 1 AS ok');
+    const isEphemeralVercelSqlite = Boolean(process.env.VERCEL && !db.isPostgres);
+    const storageConfigured = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
     const emailConfigured = isEmailConfigured();
     const aiConfigured = Boolean(
       dynamicConfig.geminiKey || process.env.GEMINI_API_KEY || dynamicConfig.openaiKey || process.env.OPENAI_API_KEY
     );
 
-    const status = IS_PROD && isEphemeralVercelSqlite ? 'not_ready' : 'ready';
+    const status = IS_PROD && (isEphemeralVercelSqlite || (process.env.VERCEL && !storageConfigured)) ? 'not_ready' : 'ready';
     return res.status(status === 'ready' ? 200 : 503).json({
       status,
-      db: isEphemeralVercelSqlite ? 'ephemeral_sqlite_blocked_for_prod' : 'ok',
+      db: db.isPostgres
+        ? 'postgres_ok'
+        : isEphemeralVercelSqlite
+          ? 'ephemeral_sqlite_blocked_for_prod'
+          : 'sqlite_local_ok',
+      storage: storageConfigured ? 'vercel_blob_private' : 'text_extraction_only',
       emailConfigured,
       aiConfigured,
       features: {
@@ -217,20 +252,18 @@ function maskPiiText(text = '') {
     .replace(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/g, '[REDACTED-PAN]');
 }
 
-function recordAuditLog({ actorId, actorName, actorRole, action, targetType, targetId, reason }) {
-  db.prepare(`
+async function recordAuditLog({ actorId, actorName, actorRole, action, targetType, targetId, reason }) {
+  await db.execute(`
     INSERT INTO audit_logs (id, actor_id, actor_name, actor_role, action, target_type, target_id, reason)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    generateId('aud'),
+  `, [generateId('aud'),
     actorId,
     actorName,
     actorRole,
     action,
     targetType,
     targetId,
-    reason || null
-  );
+    reason || null]);
 }
 
 // Session policies (server-enforced; Admin is always stricter and never allows keepSignedIn)
@@ -295,37 +328,31 @@ function formatEscrowRow(escrow) {
   };
 }
 
-function hasActiveAdminGrant(adminId, targetType, targetId) {
+async function hasActiveAdminGrant(adminId, targetType, targetId) {
   const now = Date.now();
-  const grant = db
-    .prepare(
-      'SELECT id FROM admin_access_grants WHERE admin_id = ? AND target_type = ? AND target_id = ? AND expires_at > ?'
-    )
-    .get(adminId, targetType, targetId, now);
+  const grant = await db.queryOne(
+    'SELECT id FROM admin_access_grants WHERE admin_id = ? AND target_type = ? AND target_id = ? AND expires_at > ?',
+    [adminId, targetType, targetId, now]
+  );
   return Boolean(grant);
 }
 
 // Helper to hydrate cases with privacy-safe PII scoping & role-based field allowlisting
-function hydrateCases(caseRows, viewerUser = null) {
-  const getQuotes = db.prepare(`
-    SELECT q.*, u.kyc_status as user_kyc_status
-    FROM quotations q
-    LEFT JOIN users u ON q.counsel_id = u.id
-    WHERE q.case_id = ?
-    ORDER BY q.created_at DESC
-  `);
-  const getDocs = db.prepare('SELECT * FROM case_documents WHERE case_id = ? ORDER BY created_at DESC');
-  const getEscrow = db.prepare('SELECT * FROM escrow_transactions WHERE case_id = ?');
-  const getClient = db.prepare('SELECT full_name FROM users WHERE id = ?');
-
-  return caseRows.map((c) => {
-    const client = getClient.get(c.client_id);
-    const quoteRows = getQuotes.all(c.id);
+async function hydrateCases(caseRows, viewerUser = null) {
+  return Promise.all(caseRows.map(async (c) => {
+    const client = await db.queryOne('SELECT full_name FROM users WHERE id = ?', [c.client_id]);
+    const quoteRows = await db.queryAll(`
+      SELECT q.*, u.kyc_status as user_kyc_status
+      FROM quotations q
+      LEFT JOIN users u ON q.counsel_id = u.id
+      WHERE q.case_id = ?
+      ORDER BY q.created_at DESC
+    `, [c.id]);
     const acceptedQuote = quoteRows.find((q) => q.id === c.accepted_quote_id);
 
     const isOwner = Boolean(viewerUser && c.client_id === viewerUser.id);
     const isAdmin = Boolean(viewerUser && viewerUser.role === 'ADMIN');
-    const isAdminExceptional = isAdmin && hasActiveAdminGrant(viewerUser.id, 'CASE', c.id);
+    const isAdminExceptional = isAdmin && await hasActiveAdminGrant(viewerUser.id, 'CASE', c.id);
     const isAssignedCounsel = Boolean(viewerUser && acceptedQuote && acceptedQuote.counsel_id === viewerUser.id);
     const canSeeClientIdentity = Boolean(isOwner || isAssignedCounsel || isAdminExceptional);
 
@@ -368,8 +395,7 @@ function hydrateCases(caseRows, viewerUser = null) {
     const docs =
       isAdmin && !isAdminExceptional
         ? []
-        : getDocs
-            .all(c.id)
+        : (await db.queryAll('SELECT * FROM case_documents WHERE case_id = ? ORDER BY created_at DESC', [c.id]))
             .filter((d) => isOwner || Boolean(d.is_shared))
             .map((d) => {
               const safeText = canSeeClientIdentity || !c.pii_redacted ? d.extracted_text : maskPiiText(d.extracted_text);
@@ -392,7 +418,7 @@ function hydrateCases(caseRows, viewerUser = null) {
               };
             });
 
-    const escrow = getEscrow.get(c.id);
+    const escrow = await db.queryOne('SELECT * FROM escrow_transactions WHERE case_id = ?', [c.id]);
     const shouldMaskText = !canSeeClientIdentity && Boolean(c.pii_redacted);
     const isRoutineAdmin = isAdmin && !isAdminExceptional;
 
@@ -438,7 +464,7 @@ function hydrateCases(caseRows, viewerUser = null) {
       documents: docs,
       escrow: formatEscrowRow(escrow),
     };
-  });
+  }));
 }
 
 // ==========================================
@@ -515,37 +541,33 @@ function formatSessionMeta(session) {
   };
 }
 
-function revokeUserSessions(userId, reason = 'REVOKED') {
+async function revokeUserSessions(userId, reason = 'REVOKED') {
   const now = Date.now();
-  db.transaction(() => {
-    db.prepare('UPDATE sessions SET revoked_at = ?, revoke_reason = ? WHERE user_id = ? AND revoked_at IS NULL').run(
+  await db.withTransaction(async () => {
+    await db.execute('UPDATE sessions SET revoked_at = ?, revoke_reason = ? WHERE user_id = ? AND revoked_at IS NULL', [
       now,
       reason,
-      userId
-    );
-    db.prepare(
+      userId,
+    ]);
+    await db.execute(
       'UPDATE refresh_tokens SET revoked_at = ? WHERE session_id IN (SELECT id FROM sessions WHERE user_id = ?) AND revoked_at IS NULL'
-    ).run(now, userId);
-  })();
+    , [now, userId]);
+  });
 }
 
-function revokeSessionById(sessionId, reason = 'REVOKED') {
+async function revokeSessionById(sessionId, reason = 'REVOKED') {
   if (!sessionId) return;
   const now = Date.now();
-  db.transaction(() => {
-    db.prepare('UPDATE sessions SET revoked_at = ?, revoke_reason = ? WHERE id = ? AND revoked_at IS NULL').run(
-      now,
+  await db.withTransaction(async () => {
+    await db.execute('UPDATE sessions SET revoked_at = ?, revoke_reason = ? WHERE id = ? AND revoked_at IS NULL', [now,
       reason,
-      sessionId
-    );
-    db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE session_id = ? AND revoked_at IS NULL').run(
-      now,
-      sessionId
-    );
-  })();
+      sessionId]);
+    await db.execute('UPDATE refresh_tokens SET revoked_at = ? WHERE session_id = ? AND revoked_at IS NULL', [now,
+      sessionId]);
+  });
 }
 
-function createAppSession(res, user, { keepSignedIn = false, reauthAt = null } = {}) {
+async function createAppSession(res, user, { keepSignedIn = false, reauthAt = null } = {}) {
   const policy = getSessionPolicy(user.role, keepSignedIn);
   const now = Date.now();
   const sessionId = generateId('ses');
@@ -554,12 +576,11 @@ function createAppSession(res, user, { keepSignedIn = false, reauthAt = null } =
   const refreshToken = crypto.randomBytes(48).toString('base64url');
   const refreshHash = hashToken(refreshToken);
 
-  db.transaction(() => {
-    db.prepare(`
+  await db.withTransaction(async () => {
+    await db.execute(`
       INSERT INTO sessions (id, user_id, family_id, role, keep_signed_in, inactivity_ms, last_activity_at, expires_at, reauth_at, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      sessionId,
+    `, [sessionId,
       user.id,
       familyId,
       user.role,
@@ -568,14 +589,13 @@ function createAppSession(res, user, { keepSignedIn = false, reauthAt = null } =
       now,
       expiresAt,
       reauthAt !== null ? reauthAt : user.role === 'ADMIN' ? now : null,
-      now
-    );
+      now]);
 
-    db.prepare(`
+    await db.execute(`
       INSERT INTO refresh_tokens (token_hash, session_id, family_id, expires_at, created_at)
       VALUES (?, ?, ?, ?, ?)
-    `).run(refreshHash, sessionId, familyId, expiresAt, now);
-  })();
+    `, [refreshHash, sessionId, familyId, expiresAt, now]);
+  });
 
   const accessToken = signAccessToken(user, sessionId, policy.accessTtlSec);
   setAuthCookies(res, {
@@ -585,7 +605,7 @@ function createAppSession(res, user, { keepSignedIn = false, reauthAt = null } =
     refreshRemainingMs: policy.maxLifetimeMs,
   });
 
-  const session = db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId);
+  const session = await db.queryOne('SELECT * FROM sessions WHERE id = ?', [sessionId]);
   return { token: accessToken, session: formatSessionMeta(session) };
 }
 
@@ -647,7 +667,7 @@ app.post('/api/auth/register', authLimiter, enforceHttpsInProd, async (req, res)
       });
     }
 
-    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email.toLowerCase());
+    const existing = await db.queryOne('SELECT id FROM users WHERE email = ?', [email.toLowerCase()]);
     if (existing) {
       return res.status(409).json({
         success: false,
@@ -662,11 +682,10 @@ app.post('/api/auth/register', authLimiter, enforceHttpsInProd, async (req, res)
     const passwordHash = bcrypt.hashSync(password, 10);
     const kycStatus = role === 'CLIENT' ? 'VERIFIED' : 'PENDING';
 
-    db.prepare(`
+    await db.execute(`
       INSERT INTO users (id, email, phone, password_hash, full_name, role, credential_id, institution, experience_years, kyc_status, auth_provider, email_verified, is_demo)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'password', 0, 0)
-    `).run(
-      userId,
+    `, [userId,
       email.toLowerCase(),
       phone?.trim() || null,
       passwordHash,
@@ -675,20 +694,17 @@ app.post('/api/auth/register', authLimiter, enforceHttpsInProd, async (req, res)
       credentialId?.trim() || null,
       institution?.trim() || null,
       experienceYears || 0,
-      kycStatus
-    );
+      kycStatus]);
 
-    const newUser = db
-      .prepare('SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, auth_provider, email_verified, is_demo, is_disabled FROM users WHERE id = ?')
-      .get(userId);
+    const newUser = (await db.queryOne('SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, auth_provider, email_verified, is_demo, is_disabled FROM users WHERE id = ?', [userId]));
 
     const rawVerifyToken = crypto.randomBytes(24).toString('hex');
     const tokenHash = crypto.createHash('sha256').update(rawVerifyToken).digest('hex');
     const now = Date.now();
-    db.prepare(`
+    await db.execute(`
       INSERT INTO email_verification_tokens (id, user_id, token_hash, expires_at, created_at)
       VALUES (?, ?, ?, ?, ?)
-    `).run(generateId('evt'), userId, tokenHash, now + 24 * 60 * 60 * 1000, now);
+    `, [generateId('evt'), userId, tokenHash, now + 24 * 60 * 60 * 1000, now]);
 
     if (IS_PROD && !isEmailConfigured()) {
       return res.status(503).json({
@@ -724,7 +740,7 @@ app.post('/api/auth/register', authLimiter, enforceHttpsInProd, async (req, res)
   }
 });
 
-app.post('/api/auth/verify-email', authLimiter, enforceHttpsInProd, (req, res) => {
+app.post('/api/auth/verify-email', authLimiter, enforceHttpsInProd, async (req, res) => {
   try {
     const token = String(req.body?.token || '').trim();
     const keepSignedIn = Boolean(req.body?.keepSignedIn);
@@ -736,9 +752,7 @@ app.post('/api/auth/verify-email', authLimiter, enforceHttpsInProd, (req, res) =
     }
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
     const now = Date.now();
-    const row = db
-      .prepare('SELECT * FROM email_verification_tokens WHERE token_hash = ? AND used_at IS NULL')
-      .get(tokenHash);
+    const row = (await db.queryOne('SELECT * FROM email_verification_tokens WHERE token_hash = ? AND used_at IS NULL', [tokenHash]));
 
     if (!row || row.expires_at < now) {
       return res.status(400).json({
@@ -747,14 +761,12 @@ app.post('/api/auth/verify-email', authLimiter, enforceHttpsInProd, (req, res) =
       });
     }
 
-    db.transaction(() => {
-      db.prepare('UPDATE email_verification_tokens SET used_at = ? WHERE id = ?').run(now, row.id);
-      db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(row.user_id);
-    })();
+    await db.withTransaction(async () => {
+      await db.execute('UPDATE email_verification_tokens SET used_at = ? WHERE id = ?', [now, row.id]);
+      await db.execute('UPDATE users SET email_verified = 1 WHERE id = ?', [row.user_id]);
+    });
 
-    const user = db
-      .prepare('SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, auth_provider, email_verified, is_demo, is_disabled FROM users WHERE id = ?')
-      .get(row.user_id);
+    const user = (await db.queryOne('SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, auth_provider, email_verified, is_demo, is_disabled FROM users WHERE id = ?', [row.user_id]));
 
     if (!user || user.is_disabled) {
       return res.status(403).json({
@@ -763,7 +775,7 @@ app.post('/api/auth/verify-email', authLimiter, enforceHttpsInProd, (req, res) =
       });
     }
 
-    const { token: sessionToken, session } = createAppSession(res, user, { keepSignedIn });
+    const { token: sessionToken, session } = await createAppSession(res, user, { keepSignedIn });
     return res.json({ success: true, token: sessionToken, user, session });
   } catch (err) {
     logEvent('error', 'VERIFY_EMAIL_ERROR', { message: err?.message });
@@ -783,7 +795,7 @@ app.post('/api/auth/resend-verification', authLimiter, enforceHttpsInProd, async
         error: { code: 'VALIDATION_ERROR', message: 'Email is required.' },
       });
     }
-    const user = db.prepare('SELECT id, auth_provider, email_verified, is_disabled FROM users WHERE email = ?').get(email);
+    const user = await db.queryOne('SELECT id, auth_provider, email_verified, is_disabled FROM users WHERE email = ?', [email]);
     if (!user || user.is_disabled || user.auth_provider !== 'password' || user.email_verified) {
       return res.json({
         success: true,
@@ -793,10 +805,10 @@ app.post('/api/auth/resend-verification', authLimiter, enforceHttpsInProd, async
     const rawVerifyToken = crypto.randomBytes(24).toString('hex');
     const tokenHash = crypto.createHash('sha256').update(rawVerifyToken).digest('hex');
     const now = Date.now();
-    db.prepare(`
+    await db.execute(`
       INSERT INTO email_verification_tokens (id, user_id, token_hash, expires_at, created_at)
       VALUES (?, ?, ?, ?, ?)
-    `).run(generateId('evt'), user.id, tokenHash, now + 24 * 60 * 60 * 1000, now);
+    `, [generateId('evt'), user.id, tokenHash, now + 24 * 60 * 60 * 1000, now]);
 
     if (isEmailConfigured()) {
       await sendTransactionalEmail({
@@ -822,7 +834,7 @@ app.post('/api/auth/forgot-password', authLimiter, enforceHttpsInProd, async (re
     if (!email) {
       return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Email is required.' } });
     }
-    const user = db.prepare('SELECT id, auth_provider, is_disabled FROM users WHERE email = ?').get(email);
+    const user = await db.queryOne('SELECT id, auth_provider, is_disabled FROM users WHERE email = ?', [email]);
     if (!user || user.is_disabled || user.auth_provider !== 'password') {
       return res.json({
         success: true,
@@ -832,10 +844,10 @@ app.post('/api/auth/forgot-password', authLimiter, enforceHttpsInProd, async (re
     const rawResetToken = crypto.randomBytes(24).toString('hex');
     const tokenHash = crypto.createHash('sha256').update(rawResetToken).digest('hex');
     const now = Date.now();
-    db.prepare(`
+    await db.execute(`
       INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, created_at)
       VALUES (?, ?, ?, ?, ?)
-    `).run(generateId('prt'), user.id, tokenHash, now + 60 * 60 * 1000, now);
+    `, [generateId('prt'), user.id, tokenHash, now + 60 * 60 * 1000, now]);
 
     if (isEmailConfigured()) {
       await sendTransactionalEmail({
@@ -855,7 +867,7 @@ app.post('/api/auth/forgot-password', authLimiter, enforceHttpsInProd, async (re
   }
 });
 
-app.post('/api/auth/reset-password', authLimiter, enforceHttpsInProd, (req, res) => {
+app.post('/api/auth/reset-password', authLimiter, enforceHttpsInProd, async (req, res) => {
   try {
     const token = String(req.body?.token || '').trim();
     const newPassword = String(req.body?.newPassword || '');
@@ -867,9 +879,7 @@ app.post('/api/auth/reset-password', authLimiter, enforceHttpsInProd, (req, res)
     }
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
     const now = Date.now();
-    const row = db
-      .prepare('SELECT * FROM password_reset_tokens WHERE token_hash = ? AND used_at IS NULL')
-      .get(tokenHash);
+    const row = (await db.queryOne('SELECT * FROM password_reset_tokens WHERE token_hash = ? AND used_at IS NULL', [tokenHash]));
 
     if (!row || row.expires_at < now) {
       return res.status(400).json({
@@ -879,14 +889,12 @@ app.post('/api/auth/reset-password', authLimiter, enforceHttpsInProd, (req, res)
     }
 
     const passwordHash = bcrypt.hashSync(newPassword, 10);
-    db.transaction(() => {
-      db.prepare('UPDATE password_reset_tokens SET used_at = ? WHERE id = ?').run(now, row.id);
-      db.prepare('UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?').run(passwordHash, row.user_id);
-      db.prepare("UPDATE sessions SET revoked_at = ?, revoke_reason = 'PASSWORD_RESET' WHERE user_id = ? AND revoked_at IS NULL").run(
-        now,
-        row.user_id
-      );
-    })();
+    await db.withTransaction(async () => {
+      await db.execute('UPDATE password_reset_tokens SET used_at = ? WHERE id = ?', [now, row.id]);
+      await db.execute('UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?', [passwordHash, row.user_id]);
+      await db.execute("UPDATE sessions SET revoked_at = ?, revoke_reason = 'PASSWORD_RESET' WHERE user_id = ? AND revoked_at IS NULL", [now,
+        row.user_id]);
+    });
 
     return res.json({ success: true, message: 'Password updated. Please sign in with your new password.' });
   } catch {
@@ -900,7 +908,7 @@ const loginSchema = z.object({
   keepSignedIn: z.boolean().optional(),
 });
 
-app.post('/api/auth/login', authLimiter, enforceHttpsInProd, (req, res) => {
+app.post('/api/auth/login', authLimiter, enforceHttpsInProd, async (req, res) => {
   try {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -911,7 +919,7 @@ app.post('/api/auth/login', authLimiter, enforceHttpsInProd, (req, res) => {
     }
 
     const { email, password, keepSignedIn } = parsed.data;
-    const userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(email.toLowerCase());
+    const userRow = await db.queryOne('SELECT * FROM users WHERE email = ?', [email.toLowerCase()]);
 
     if (!userRow || userRow.auth_provider === 'google' || !bcrypt.compareSync(password, userRow.password_hash)) {
       return res.status(401).json({
@@ -938,7 +946,7 @@ app.post('/api/auth/login', authLimiter, enforceHttpsInProd, (req, res) => {
     }
 
     const { password_hash, google_sub, ...safeUser } = userRow;
-    const { token, session } = createAppSession(res, safeUser, { keepSignedIn: Boolean(keepSignedIn) });
+    const { token, session } = await createAppSession(res, safeUser, { keepSignedIn: Boolean(keepSignedIn) });
 
     return res.json({ success: true, token, user: safeUser, session });
   } catch (err) {
@@ -950,7 +958,7 @@ app.post('/api/auth/login', authLimiter, enforceHttpsInProd, (req, res) => {
   }
 });
 
-app.post('/api/auth/refresh', enforceHttpsInProd, (req, res) => {
+app.post('/api/auth/refresh', enforceHttpsInProd, async (req, res) => {
   try {
     const rawRefresh = req.cookies?.nyaya_refresh;
     if (!rawRefresh) {
@@ -962,7 +970,7 @@ app.post('/api/auth/refresh', enforceHttpsInProd, (req, res) => {
     }
 
     const tokenHash = hashToken(rawRefresh);
-    const tokenRow = db.prepare('SELECT * FROM refresh_tokens WHERE token_hash = ?').get(tokenHash);
+    const tokenRow = await db.queryOne('SELECT * FROM refresh_tokens WHERE token_hash = ?', [tokenHash]);
     if (!tokenRow) {
       clearAuthCookies(res);
       return res.status(401).json({
@@ -971,21 +979,17 @@ app.post('/api/auth/refresh', enforceHttpsInProd, (req, res) => {
       });
     }
 
-    const session = db.prepare('SELECT * FROM sessions WHERE id = ?').get(tokenRow.session_id);
+    const session = await db.queryOne('SELECT * FROM sessions WHERE id = ?', [tokenRow.session_id]);
     const now = Date.now();
 
     // Detect reuse of a rotated or revoked refresh token -> revoke entire token family!
     if (tokenRow.used_at || tokenRow.revoked_at || !session || session.revoked_at) {
-      db.transaction(() => {
-        db.prepare("UPDATE sessions SET revoked_at = ?, revoke_reason = 'REFRESH_TOKEN_REUSE' WHERE family_id = ? AND revoked_at IS NULL").run(
-          now,
-          tokenRow.family_id
-        );
-        db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL').run(
-          now,
-          tokenRow.family_id
-        );
-      })();
+      await db.withTransaction(async () => {
+        await db.execute("UPDATE sessions SET revoked_at = ?, revoke_reason = 'REFRESH_TOKEN_REUSE' WHERE family_id = ? AND revoked_at IS NULL", [now,
+          tokenRow.family_id]);
+        await db.execute('UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL', [now,
+          tokenRow.family_id]);
+      });
       clearAuthCookies(res);
       return res.status(401).json({
         success: false,
@@ -997,7 +1001,7 @@ app.post('/api/auth/refresh', enforceHttpsInProd, (req, res) => {
     }
 
     if (now > session.expires_at) {
-      revokeSessionById(session.id, 'MAX_LIFETIME_EXCEEDED');
+      await revokeSessionById(session.id, 'MAX_LIFETIME_EXCEEDED');
       clearAuthCookies(res);
       return res.status(401).json({
         success: false,
@@ -1006,7 +1010,7 @@ app.post('/api/auth/refresh', enforceHttpsInProd, (req, res) => {
     }
 
     if (now - session.last_activity_at > session.inactivity_ms) {
-      revokeSessionById(session.id, 'INACTIVITY_TIMEOUT');
+      await revokeSessionById(session.id, 'INACTIVITY_TIMEOUT');
       clearAuthCookies(res);
       return res.status(401).json({
         success: false,
@@ -1014,14 +1018,12 @@ app.post('/api/auth/refresh', enforceHttpsInProd, (req, res) => {
       });
     }
 
-    const user = db
-      .prepare(
+    const user = (await db.queryOne(
         'SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, auth_provider, email_verified, is_demo, is_disabled FROM users WHERE id = ?'
-      )
-      .get(session.user_id);
+      , [session.user_id]));
 
     if (!user || user.is_disabled || user.role !== session.role) {
-      revokeSessionById(session.id, user?.is_disabled ? 'ACCOUNT_DISABLED' : 'ROLE_CHANGED');
+      await revokeSessionById(session.id, user?.is_disabled ? 'ACCOUNT_DISABLED' : 'ROLE_CHANGED');
       clearAuthCookies(res);
       return res.status(401).json({
         success: false,
@@ -1034,14 +1036,14 @@ app.post('/api/auth/refresh', enforceHttpsInProd, (req, res) => {
     const newRefreshHash = hashToken(newRefreshToken);
     const remainingMs = Math.max(1000, session.expires_at - now);
 
-    db.transaction(() => {
-      db.prepare('UPDATE refresh_tokens SET used_at = ? WHERE token_hash = ?').run(now, tokenHash);
-      db.prepare(`
+    await db.withTransaction(async () => {
+      await db.execute('UPDATE refresh_tokens SET used_at = ? WHERE token_hash = ?', [now, tokenHash]);
+      await db.execute(`
         INSERT INTO refresh_tokens (token_hash, session_id, family_id, expires_at, created_at)
         VALUES (?, ?, ?, ?, ?)
-      `).run(newRefreshHash, session.id, session.family_id, session.expires_at, now);
-      db.prepare('UPDATE sessions SET last_activity_at = ? WHERE id = ?').run(now, session.id);
-    })();
+      `, [newRefreshHash, session.id, session.family_id, session.expires_at, now]);
+      await db.execute('UPDATE sessions SET last_activity_at = ? WHERE id = ?', [now, session.id]);
+    });
 
     const accessToken = signAccessToken(user, session.id, policy.accessTtlSec);
     setAuthCookies(res, {
@@ -1051,7 +1053,7 @@ app.post('/api/auth/refresh', enforceHttpsInProd, (req, res) => {
       refreshRemainingMs: remainingMs,
     });
 
-    const updatedSession = db.prepare('SELECT * FROM sessions WHERE id = ?').get(session.id);
+    const updatedSession = await db.queryOne('SELECT * FROM sessions WHERE id = ?', [session.id]);
     return res.json({ success: true, user, session: formatSessionMeta(updatedSession) });
   } catch (err) {
     console.error('Refresh error:', err);
@@ -1062,20 +1064,20 @@ app.post('/api/auth/refresh', enforceHttpsInProd, (req, res) => {
   }
 });
 
-app.post('/api/auth/logout', (req, res) => {
+app.post('/api/auth/logout', async (req, res) => {
   try {
     const accessCookie = req.cookies?.nyaya_session;
     if (accessCookie) {
       const decoded = jwt.decode(accessCookie);
       if (decoded && typeof decoded === 'object' && decoded.sid) {
-        revokeSessionById(decoded.sid, 'LOGOUT');
+        await revokeSessionById(decoded.sid, 'LOGOUT');
       }
     }
     const rawRefresh = req.cookies?.nyaya_refresh;
     if (rawRefresh) {
-      const row = db.prepare('SELECT session_id FROM refresh_tokens WHERE token_hash = ?').get(hashToken(rawRefresh));
+      const row = await db.queryOne('SELECT session_id FROM refresh_tokens WHERE token_hash = ?', [hashToken(rawRefresh)]);
       if (row?.session_id) {
-        revokeSessionById(row.session_id, 'LOGOUT');
+        await revokeSessionById(row.session_id, 'LOGOUT');
       }
     }
   } catch {}
@@ -1083,11 +1085,11 @@ app.post('/api/auth/logout', (req, res) => {
   return res.json({ success: true });
 });
 
-app.get('/api/auth/me', authenticate, (req, res) => {
+app.get('/api/auth/me', authenticate, async (req, res) => {
   return res.json({ success: true, user: req.user, session: formatSessionMeta(req.session) });
 });
 
-app.post('/api/auth/reauth', authLimiter, enforceHttpsInProd, authenticate, requireRole('ADMIN'), (req, res) => {
+app.post('/api/auth/reauth', authLimiter, enforceHttpsInProd, authenticate, requireRole('ADMIN'), async (req, res) => {
   try {
     const { password } = req.body || {};
     if (!password || typeof password !== 'string') {
@@ -1097,7 +1099,7 @@ app.post('/api/auth/reauth', authLimiter, enforceHttpsInProd, authenticate, requ
       });
     }
 
-    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    const userRow = await db.queryOne('SELECT * FROM users WHERE id = ?', [req.user.id]);
     if (!userRow || !bcrypt.compareSync(password, userRow.password_hash)) {
       return res.status(401).json({
         success: false,
@@ -1106,9 +1108,9 @@ app.post('/api/auth/reauth', authLimiter, enforceHttpsInProd, authenticate, requ
     }
 
     // Regenerate session identifier after privilege confirmation
-    revokeSessionById(req.session.id, 'REAUTH_ROTATED');
+    await revokeSessionById(req.session.id, 'REAUTH_ROTATED');
     const { password_hash, google_sub, ...safeUser } = userRow;
-    const { session } = createAppSession(res, safeUser, { keepSignedIn: false, reauthAt: Date.now() });
+    const { session } = await createAppSession(res, safeUser, { keepSignedIn: false, reauthAt: Date.now() });
     return res.json({ success: true, user: safeUser, session });
   } catch (err) {
     console.error('Reauth error:', err);
@@ -1119,7 +1121,7 @@ app.post('/api/auth/reauth', authLimiter, enforceHttpsInProd, authenticate, requ
   }
 });
 
-app.post('/api/auth/change-password', authLimiter, enforceHttpsInProd, authenticate, (req, res) => {
+app.post('/api/auth/change-password', authLimiter, enforceHttpsInProd, authenticate, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body || {};
     if (!currentPassword || !newPassword || typeof newPassword !== 'string' || newPassword.length < 8) {
@@ -1129,7 +1131,7 @@ app.post('/api/auth/change-password', authLimiter, enforceHttpsInProd, authentic
       });
     }
 
-    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    const userRow = await db.queryOne('SELECT * FROM users WHERE id = ?', [req.user.id]);
     if (!userRow || userRow.auth_provider === 'google' || !bcrypt.compareSync(currentPassword, userRow.password_hash)) {
       return res.status(401).json({
         success: false,
@@ -1138,11 +1140,11 @@ app.post('/api/auth/change-password', authLimiter, enforceHttpsInProd, authentic
     }
 
     const newHash = bcrypt.hashSync(newPassword, 10);
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, req.user.id);
-    revokeUserSessions(req.user.id, 'PASSWORD_CHANGE');
+    await db.execute('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, req.user.id]);
+    await revokeUserSessions(req.user.id, 'PASSWORD_CHANGE');
 
     const { password_hash, google_sub, ...safeUser } = userRow;
-    const { session } = createAppSession(res, safeUser, {
+    const { session } = await createAppSession(res, safeUser, {
       keepSignedIn: Boolean(req.session?.keep_signed_in),
       reauthAt: safeUser.role === 'ADMIN' ? Date.now() : null,
     });
@@ -1156,14 +1158,14 @@ app.post('/api/auth/change-password', authLimiter, enforceHttpsInProd, authentic
   }
 });
 
-app.get('/api/auth/google/status', (_req, res) => {
+app.get('/api/auth/google/status', async (_req, res) => {
   return res.json({
     configured: isGoogleConfigured(),
     scopes: ['openid', 'email', 'profile'],
   });
 });
 
-app.get('/api/auth/google/start', authLimiter, enforceHttpsInProd, (req, res) => {
+app.get('/api/auth/google/start', authLimiter, enforceHttpsInProd, async (req, res) => {
   const returnTo = sanitizeReturnTo(req.query.returnTo);
   if (!isGoogleConfigured()) {
     return res.redirect(`${PUBLIC_APP_ORIGIN}${returnTo}?auth_error=google_not_configured`);
@@ -1175,18 +1177,17 @@ app.get('/api/auth/google/start', authLimiter, enforceHttpsInProd, (req, res) =>
   const keepSignedIn = req.query.keepSignedIn === 'true' || req.query.keepSignedIn === '1' ? 1 : 0;
 
   // Clean expired OAuth states
-  db.prepare('DELETE FROM oauth_states WHERE expires_at < ?').run(Date.now());
+  await db.execute('DELETE FROM oauth_states WHERE expires_at < ?', [Date.now()]);
 
   const state = crypto.randomBytes(24).toString('hex');
   const codeVerifier = crypto.randomBytes(32).toString('base64url');
   const codeChallenge = createCodeChallenge(codeVerifier);
   const expiresAt = Date.now() + 10 * 60 * 1000;
 
-  db.prepare(`
+  await db.execute(`
     INSERT INTO oauth_states (state, code_verifier, mode, role, return_to, credential_id, institution, experience_years, keep_signed_in, expires_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    state,
+  `, [state,
     codeVerifier,
     mode,
     safeRole,
@@ -1195,8 +1196,7 @@ app.get('/api/auth/google/start', authLimiter, enforceHttpsInProd, (req, res) =>
     typeof req.query.institution === 'string' ? req.query.institution.trim().slice(0, 150) : null,
     Number.parseInt(String(req.query.experienceYears || '0'), 10) || 0,
     keepSignedIn,
-    expiresAt
-  );
+    expiresAt]);
 
   res.cookie('nyaya_oauth_state', state, {
     httpOnly: true,
@@ -1235,8 +1235,8 @@ app.get('/api/auth/google/callback', authLimiter, enforceHttpsInProd, async (req
       return redirectError('/', 'google_failed');
     }
 
-    const storedState = db.prepare('SELECT * FROM oauth_states WHERE state = ?').get(state);
-    db.prepare('DELETE FROM oauth_states WHERE state = ?').run(state);
+    const storedState = await db.queryOne('SELECT * FROM oauth_states WHERE state = ?', [state]);
+    await db.execute('DELETE FROM oauth_states WHERE state = ?', [state]);
 
     if (!storedState || !stateCookie || stateCookie !== state || storedState.expires_at < Date.now()) {
       return redirectError('/', 'google_csrf_invalid');
@@ -1277,7 +1277,7 @@ app.get('/api/auth/google/callback', authLimiter, enforceHttpsInProd, async (req
     const googleName = (payload.name || googleEmail.split('@')[0] || 'NYAYA User').trim().slice(0, 120);
 
     // 1. Existing Google-linked user
-    const existingBySub = db.prepare('SELECT * FROM users WHERE google_sub = ?').get(googleSub);
+    const existingBySub = await db.queryOne('SELECT * FROM users WHERE google_sub = ?', [googleSub]);
     if (existingBySub) {
       if (existingBySub.role === 'ADMIN') {
         return redirectError(storedState.return_to, 'admin_google_blocked');
@@ -1286,12 +1286,12 @@ app.get('/api/auth/google/callback', authLimiter, enforceHttpsInProd, async (req
         return redirectError(storedState.return_to, 'account_disabled');
       }
       const { password_hash, google_sub, ...safeUser } = existingBySub;
-      createAppSession(res, safeUser, { keepSignedIn: Boolean(storedState.keep_signed_in) });
+      await createAppSession(res, safeUser, { keepSignedIn: Boolean(storedState.keep_signed_in) });
       return res.redirect(`${PUBLIC_APP_ORIGIN}${sanitizeReturnTo(storedState.return_to)}`);
     }
 
     // 2. Existing email account without verified Google link -> require password confirmation first!
-    const existingByEmail = db.prepare('SELECT * FROM users WHERE email = ?').get(googleEmail);
+    const existingByEmail = await db.queryOne('SELECT * FROM users WHERE email = ?', [googleEmail]);
     if (existingByEmail) {
       if (existingByEmail.role === 'ADMIN') {
         return redirectError(storedState.return_to, 'admin_google_blocked');
@@ -1299,12 +1299,12 @@ app.get('/api/auth/google/callback', authLimiter, enforceHttpsInProd, async (req
       if (existingByEmail.is_disabled) {
         return redirectError(storedState.return_to, 'account_disabled');
       }
-      db.prepare('DELETE FROM pending_google_links WHERE expires_at < ?').run(Date.now());
+      await db.execute('DELETE FROM pending_google_links WHERE expires_at < ?', [Date.now()]);
       const linkToken = crypto.randomBytes(24).toString('hex');
-      db.prepare(`
+      await db.execute(`
         INSERT INTO pending_google_links (link_token, user_id, google_sub, google_email, expires_at)
         VALUES (?, ?, ?, ?, ?)
-      `).run(linkToken, existingByEmail.id, googleSub, googleEmail, Date.now() + 10 * 60 * 1000);
+      `, [linkToken, existingByEmail.id, googleSub, googleEmail, Date.now() + 10 * 60 * 1000]);
 
       return res.redirect(
         `${PUBLIC_APP_ORIGIN}${sanitizeReturnTo(storedState.return_to)}?link_token=${encodeURIComponent(linkToken)}`
@@ -1319,14 +1319,13 @@ app.get('/api/auth/google/callback', authLimiter, enforceHttpsInProd, async (req
     const userId = generateId('usr');
     const nonLoginHash = bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10);
 
-    db.prepare(`
+    await db.execute(`
       INSERT INTO users (
         id, email, phone, password_hash, full_name, role, credential_id, institution,
         experience_years, kyc_status, google_sub, auth_provider, email_verified, is_demo
       )
       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'google', 1, 0)
-    `).run(
-      userId,
+    `, [userId,
       googleEmail,
       nonLoginHash,
       googleName,
@@ -1335,14 +1334,11 @@ app.get('/api/auth/google/callback', authLimiter, enforceHttpsInProd, async (req
       storedState.institution || null,
       storedState.experience_years || 0,
       kycStatus,
-      googleSub
-    );
+      googleSub]);
 
-    const newUser = db
-      .prepare('SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, auth_provider, email_verified, is_demo, is_disabled FROM users WHERE id = ?')
-      .get(userId);
+    const newUser = (await db.queryOne('SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, auth_provider, email_verified, is_demo, is_disabled FROM users WHERE id = ?', [userId]));
 
-    createAppSession(res, newUser, { keepSignedIn: Boolean(storedState.keep_signed_in) });
+    await createAppSession(res, newUser, { keepSignedIn: Boolean(storedState.keep_signed_in) });
     return res.redirect(`${PUBLIC_APP_ORIGIN}${sanitizeReturnTo(storedState.return_to)}`);
   } catch (err) {
     console.error('Google OAuth callback error:', err?.message || err);
@@ -1350,11 +1346,9 @@ app.get('/api/auth/google/callback', authLimiter, enforceHttpsInProd, async (req
   }
 });
 
-app.get('/api/auth/google/pending-link/:linkToken', authLimiter, (req, res) => {
-  db.prepare('DELETE FROM pending_google_links WHERE expires_at < ?').run(Date.now());
-  const row = db
-    .prepare('SELECT google_email, expires_at FROM pending_google_links WHERE link_token = ?')
-    .get(req.params.linkToken);
+app.get('/api/auth/google/pending-link/:linkToken', authLimiter, async (req, res) => {
+  await db.execute('DELETE FROM pending_google_links WHERE expires_at < ?', [Date.now()]);
+  const row = (await db.queryOne('SELECT google_email, expires_at FROM pending_google_links WHERE link_token = ?', [req.params.linkToken]));
 
   if (!row || row.expires_at < Date.now()) {
     return res.status(404).json({
@@ -1366,7 +1360,7 @@ app.get('/api/auth/google/pending-link/:linkToken', authLimiter, (req, res) => {
   return res.json({ success: true, maskedEmail: maskEmailAddress(row.google_email) });
 });
 
-app.post('/api/auth/google/link', authLimiter, enforceHttpsInProd, (req, res) => {
+app.post('/api/auth/google/link', authLimiter, enforceHttpsInProd, async (req, res) => {
   try {
     const { linkToken, password, keepSignedIn } = req.body || {};
     if (!linkToken || !password) {
@@ -1376,8 +1370,8 @@ app.post('/api/auth/google/link', authLimiter, enforceHttpsInProd, (req, res) =>
       });
     }
 
-    db.prepare('DELETE FROM pending_google_links WHERE expires_at < ?').run(Date.now());
-    const pending = db.prepare('SELECT * FROM pending_google_links WHERE link_token = ?').get(linkToken);
+    await db.execute('DELETE FROM pending_google_links WHERE expires_at < ?', [Date.now()]);
+    const pending = await db.queryOne('SELECT * FROM pending_google_links WHERE link_token = ?', [linkToken]);
     if (!pending || pending.expires_at < Date.now()) {
       return res.status(400).json({
         success: false,
@@ -1385,7 +1379,7 @@ app.post('/api/auth/google/link', authLimiter, enforceHttpsInProd, (req, res) =>
       });
     }
 
-    const existingUser = db.prepare('SELECT * FROM users WHERE id = ?').get(pending.user_id);
+    const existingUser = await db.queryOne('SELECT * FROM users WHERE id = ?', [pending.user_id]);
     if (!existingUser || existingUser.role === 'ADMIN' || existingUser.is_disabled || !bcrypt.compareSync(password, existingUser.password_hash)) {
       return res.status(401).json({
         success: false,
@@ -1393,19 +1387,15 @@ app.post('/api/auth/google/link', authLimiter, enforceHttpsInProd, (req, res) =>
       });
     }
 
-    db.transaction(() => {
-      db.prepare("UPDATE users SET google_sub = ?, auth_provider = 'linked', email_verified = 1 WHERE id = ?").run(
-        pending.google_sub,
-        existingUser.id
-      );
-      db.prepare('DELETE FROM pending_google_links WHERE link_token = ?').run(linkToken);
-    })();
+    await db.withTransaction(async () => {
+      await db.execute("UPDATE users SET google_sub = ?, auth_provider = 'linked', email_verified = 1 WHERE id = ?", [pending.google_sub,
+        existingUser.id]);
+      await db.execute('DELETE FROM pending_google_links WHERE link_token = ?', [linkToken]);
+    });
 
-    const updatedUser = db
-      .prepare('SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, auth_provider, email_verified, is_demo, is_disabled FROM users WHERE id = ?')
-      .get(existingUser.id);
+    const updatedUser = (await db.queryOne('SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, auth_provider, email_verified, is_demo, is_disabled FROM users WHERE id = ?', [existingUser.id]));
 
-    const { token, session } = createAppSession(res, updatedUser, { keepSignedIn: Boolean(keepSignedIn) });
+    const { token, session } = await createAppSession(res, updatedUser, { keepSignedIn: Boolean(keepSignedIn) });
     return res.json({ success: true, token, user: updatedUser, session });
   } catch (err) {
     console.error('Google account link error:', err?.message || err);
@@ -1420,46 +1410,41 @@ app.post('/api/auth/google/link', authLimiter, enforceHttpsInProd, (req, res) =>
 // 2. CASE MANAGEMENT, PROPOSALS & ESCROW
 // ==========================================
 
-app.get('/api/cases', authenticate, (req, res) => {
+app.get('/api/cases', authenticate, async (req, res) => {
   try {
     const { role, id: userId } = req.user;
     let rows = [];
 
     if (role === 'CLIENT') {
-      rows = db.prepare('SELECT * FROM cases WHERE client_id = ? ORDER BY created_at DESC').all(userId);
+      rows = await db.queryAll('SELECT * FROM cases WHERE client_id = ? ORDER BY created_at DESC', [userId]);
     } else if (role === 'ADVOCATE') {
-      const candidateRows = db
-        .prepare(`
+      const candidateRows = (await db.queryAll(`
           SELECT DISTINCT c.* FROM cases c
           LEFT JOIN quotations q ON c.id = q.case_id
           WHERE (c.status = 'OPEN_FOR_QUOTES' AND c.is_moderated_hidden = 0) OR q.counsel_id = ?
           ORDER BY c.created_at DESC
-        `)
-        .all(userId);
+        `, [userId]));
+      const myQuotedRows = await db.queryAll('SELECT case_id FROM quotations WHERE counsel_id = ?', [userId]);
+      const myQuotedSet = new Set(myQuotedRows.map((r) => r.case_id));
       rows = candidateRows.filter((c) => {
-        const hasMyQuote = db
-          .prepare('SELECT 1 FROM quotations WHERE case_id = ? AND counsel_id = ?')
-          .get(c.id, userId);
-        if (hasMyQuote) return true;
+        if (myQuotedSet.has(c.id)) return true;
         if (c.visibility !== 'SELECTED') return true;
         const targets = JSON.parse(c.target_advocate_ids || '[]');
         return Array.isArray(targets) && targets.includes(userId);
       });
     } else if (role === 'STUDENT_INTERN') {
-      rows = db
-        .prepare(`
+      rows = (await db.queryAll(`
           SELECT DISTINCT c.* FROM cases c
           LEFT JOIN quotations q ON c.id = q.case_id
           WHERE (c.status = 'OPEN_FOR_QUOTES' AND c.is_moderated_hidden = 0 AND c.research_eligible = 1 AND c.visibility = 'ALL_ELIGIBLE')
              OR q.counsel_id = ?
           ORDER BY c.created_at DESC
-        `)
-        .all(userId);
+        `, [userId]));
     } else if (role === 'ADMIN') {
-      rows = db.prepare('SELECT * FROM cases ORDER BY created_at DESC').all();
+      rows = await db.queryAll('SELECT * FROM cases ORDER BY created_at DESC');
     }
 
-    return res.json({ success: true, cases: hydrateCases(rows, req.user) });
+    return res.json({ success: true, cases: await hydrateCases(rows, req.user) });
   } catch (err) {
     console.error('Fetch cases error:', err?.message || err);
     return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to fetch cases.' } });
@@ -1485,7 +1470,7 @@ const createCaseSchema = z.object({
   documentIds: z.array(z.string()).optional(),
 });
 
-app.post('/api/cases', authenticate, requireRole('CLIENT'), (req, res) => {
+app.post('/api/cases', authenticate, requireRole('CLIENT'), async (req, res) => {
   try {
     const parsed = createCaseSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1532,16 +1517,15 @@ app.post('/api/cases', authenticate, requireRole('CLIENT'), (req, res) => {
       ? ['RERA Section 18', 'Transfer of Property Act Section 106']
       : ['Indian Contract Act Sections 27, 74 & 124', 'Consumer Protection Act Section 69'];
 
-    const insertTx = db.transaction(() => {
-      db.prepare(`
+    await db.withTransaction(async (tx) => {
+      await tx.execute(`
         INSERT INTO cases (
           id, client_id, title, client_city, domain, summary, full_narrative,
           statutory_citations, complexity, incident_date, urgency, pii_redacted,
           consent_accepted, visibility, target_advocate_ids, research_eligible, is_demo, status
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, 'OPEN_FOR_QUOTES')
-      `).run(
-        caseId,
+      `, [caseId,
         req.user.id,
         storedTitle,
         clientCity.trim(),
@@ -1555,21 +1539,21 @@ app.post('/api/cases', authenticate, requireRole('CLIENT'), (req, res) => {
         piiRedacted ? 1 : 0,
         visibility,
         JSON.stringify(visibility === 'SELECTED' ? targetAdvocateIds : []),
-        researchEligible ? 1 : 0
-      );
+        researchEligible ? 1 : 0]);
 
       if (documentIds.length > 0) {
-        const attachStmt = db.prepare('UPDATE case_documents SET case_id = ?, is_shared = 1 WHERE id = ? AND user_id = ?');
         for (const docId of documentIds) {
-          attachStmt.run(caseId, docId, req.user.id);
+          await tx.execute('UPDATE case_documents SET case_id = ?, is_shared = 1 WHERE id = ? AND user_id = ?', [
+            caseId,
+            docId,
+            req.user.id,
+          ]);
         }
       }
     });
 
-    insertTx();
-
-    const createdRow = db.prepare('SELECT * FROM cases WHERE id = ?').get(caseId);
-    return res.status(201).json({ success: true, case: hydrateCases([createdRow], req.user)[0] });
+    const createdRow = await db.queryOne('SELECT * FROM cases WHERE id = ?', [caseId]);
+    return res.status(201).json({ success: true, case: (await hydrateCases([createdRow], req.user))[0] });
   } catch (err) {
     console.error('Create case error:', err?.message || err);
     return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to publish case.' } });
@@ -1577,9 +1561,9 @@ app.post('/api/cases', authenticate, requireRole('CLIENT'), (req, res) => {
 });
 
 // Delete unassigned draft/open case (Owner or Admin)
-app.delete('/api/cases/:id', authenticate, requireRole('CLIENT', 'ADMIN'), (req, res) => {
+app.delete('/api/cases/:id', authenticate, requireRole('CLIENT', 'ADMIN'), async (req, res) => {
   try {
-    const targetCase = db.prepare('SELECT * FROM cases WHERE id = ?').get(req.params.id);
+    const targetCase = await db.queryOne('SELECT * FROM cases WHERE id = ?', [req.params.id]);
     if (!targetCase) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Case not found.' } });
     }
@@ -1593,9 +1577,9 @@ app.delete('/api/cases/:id', authenticate, requireRole('CLIENT', 'ADMIN'), (req,
       });
     }
 
-    db.prepare('DELETE FROM cases WHERE id = ?').run(req.params.id);
+    await db.execute('DELETE FROM cases WHERE id = ?', [req.params.id]);
     if (req.user.role === 'ADMIN') {
-      recordAuditLog({
+      await recordAuditLog({
         actorId: req.user.id,
         actorName: req.user.full_name,
         actorRole: req.user.role,
@@ -1613,18 +1597,16 @@ app.delete('/api/cases/:id', authenticate, requireRole('CLIENT', 'ADMIN'), (req,
 });
 
 // Owner-only document listing
-app.get('/api/documents', authenticate, (req, res) => {
+app.get('/api/documents', authenticate, async (req, res) => {
   try {
-    const rows = db
-      .prepare(`
+    const rows = (await db.queryAll(`
         SELECT d.id, d.case_id, d.name, d.size, d.mime_type, d.extracted_text, d.word_count,
                d.risk_score, d.preview_snippet, d.is_shared, d.created_at, c.title as case_title
         FROM case_documents d
         LEFT JOIN cases c ON d.case_id = c.id
         WHERE d.user_id = ?
         ORDER BY d.created_at DESC
-      `)
-      .all(req.user.id);
+      `, [req.user.id]));
     return res.json({
       success: true,
       documents: rows.map((d) => ({
@@ -1648,9 +1630,9 @@ app.get('/api/documents', authenticate, (req, res) => {
 });
 
 // Owner-only document rename or case association
-app.patch('/api/documents/:id', authenticate, (req, res) => {
+app.patch('/api/documents/:id', authenticate, async (req, res) => {
   try {
-    const doc = db.prepare('SELECT * FROM case_documents WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+    const doc = await db.queryOne('SELECT * FROM case_documents WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
     if (!doc) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Document not found.' } });
     }
@@ -1665,7 +1647,7 @@ app.patch('/api/documents/:id', authenticate, (req, res) => {
       if (caseId === null || caseId === '') {
         nextCaseId = null;
       } else {
-        const ownedCase = db.prepare('SELECT id FROM cases WHERE id = ? AND client_id = ?').get(caseId, req.user.id);
+        const ownedCase = await db.queryOne('SELECT id FROM cases WHERE id = ? AND client_id = ?', [caseId, req.user.id]);
         if (!ownedCase) {
           return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Case not found.' } });
         }
@@ -1673,53 +1655,114 @@ app.patch('/api/documents/:id', authenticate, (req, res) => {
       }
     }
 
-    db.prepare('UPDATE case_documents SET name = ?, case_id = ? WHERE id = ? AND user_id = ?').run(
-      nextName,
+    await db.execute('UPDATE case_documents SET name = ?, case_id = ? WHERE id = ? AND user_id = ?', [nextName,
       nextCaseId,
       doc.id,
-      req.user.id
-    );
+      req.user.id]);
     return res.json({ success: true, id: doc.id, name: nextName, caseId: nextCaseId });
   } catch (err) {
     return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to update document.' } });
   }
 });
 
-// Authorized document text download (Owner OR assigned counsel on explicitly shared doc)
-app.get('/api/documents/:id/download', authenticate, (req, res) => {
+function signDocumentUrlToken(docId, userId, expiresAt) {
+  return crypto
+    .createHmac('sha256', JWT_SECRET)
+    .update(`${docId}:${userId}:${expiresAt}`)
+    .digest('hex');
+}
+
+async function isAuthorizedForDocument(doc, userId) {
+  if (!doc || !userId) return false;
+  if (doc.user_id === userId) return true;
+  if (doc.case_id && doc.is_shared) {
+    const parentCase = await db.queryOne('SELECT accepted_quote_id FROM cases WHERE id = ?', [doc.case_id]);
+    if (parentCase?.accepted_quote_id) {
+      const q = await db.queryOne('SELECT counsel_id FROM quotations WHERE id = ?', [parentCase.accepted_quote_id]);
+      if (q?.counsel_id === userId) return true;
+    }
+  }
+  return false;
+}
+
+// Issue short-lived (5-minute) signed download URL for an authorized user
+app.post('/api/documents/:id/signed-url', authenticate, async (req, res) => {
   try {
-    const doc = db.prepare('SELECT * FROM case_documents WHERE id = ?').get(req.params.id);
-    if (!doc) {
+    const doc = await db.queryOne('SELECT * FROM case_documents WHERE id = ?', [req.params.id]);
+    if (!doc || !(await isAuthorizedForDocument(doc, req.user.id))) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Document not found.' } });
     }
-    let authorized = doc.user_id === req.user.id;
-    if (!authorized && doc.case_id && doc.is_shared) {
-      const parentCase = db.prepare('SELECT accepted_quote_id FROM cases WHERE id = ?').get(doc.case_id);
-      if (parentCase?.accepted_quote_id) {
-        const q = db.prepare('SELECT counsel_id FROM quotations WHERE id = ?').get(parentCase.accepted_quote_id);
-        if (q?.counsel_id === req.user.id) authorized = true;
+    const expiresAt = Date.now() + 5 * 60 * 1000;
+    const sig = signDocumentUrlToken(doc.id, req.user.id, expiresAt);
+    return res.json({
+      success: true,
+      url: `/api/documents/${encodeURIComponent(doc.id)}/download?exp=${expiresAt}&uid=${encodeURIComponent(req.user.id)}&sig=${sig}`,
+      expiresAt,
+    });
+  } catch {
+    return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to issue signed URL.' } });
+  }
+});
+
+// Authorized document download (supports either authenticated session or short-lived HMAC-signed URL)
+app.get('/api/documents/:id/download', async (req, res, next) => {
+  const { exp, uid, sig } = req.query || {};
+  if (exp && uid && sig) {
+    const expNum = Number(exp);
+    if (!Number.isFinite(expNum) || Date.now() > expNum) {
+      return res.status(403).json({ success: false, error: { code: 'LINK_EXPIRED', message: 'Signed document link has expired.' } });
+    }
+    const expected = signDocumentUrlToken(req.params.id, String(uid), expNum);
+    const sigBuf = Buffer.from(String(sig));
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return res.status(403).json({ success: false, error: { code: 'INVALID_SIGNATURE', message: 'Invalid document signature.' } });
+    }
+    req.signedActorId = String(uid);
+    return next();
+  }
+  return authenticate(req, res, next);
+}, async (req, res) => {
+  try {
+    const actorId = req.signedActorId || req.user?.id;
+    const doc = await db.queryOne('SELECT * FROM case_documents WHERE id = ?', [req.params.id]);
+    if (!doc || !(await isAuthorizedForDocument(doc, actorId))) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Document not found.' } });
+    }
+
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (doc.blob_url && process.env.BLOB_READ_WRITE_TOKEN) {
+      const result = await blobGet(doc.blob_url, { access: 'private' });
+      if (result && result.statusCode === 200 && result.stream) {
+        res.setHeader('Content-Type', doc.mime_type || 'application/octet-stream');
+        res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(doc.name)}"`);
+        const reader = result.stream.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          res.write(Buffer.from(value));
+        }
+        return res.end();
       }
     }
-    if (!authorized) {
-      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Document not found.' } });
-    }
+
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(doc.name)}.txt"`);
     return res.send(doc.extracted_text || '');
-  } catch (err) {
+  } catch {
     return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to download document.' } });
   }
 });
 
-// Delete owner-only document (Privacy control)
-app.delete('/api/documents/:id', authenticate, (req, res) => {
+// Delete owner-only document (Privacy control + private object storage cleanup)
+app.delete('/api/documents/:id', authenticate, async (req, res) => {
   try {
-    const doc = db.prepare('SELECT * FROM case_documents WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+    const doc = await db.queryOne('SELECT * FROM case_documents WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
     if (!doc) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Document not found.' } });
     }
     if (doc.case_id) {
-      const parentCase = db.prepare('SELECT status FROM cases WHERE id = ?').get(doc.case_id);
+      const parentCase = await db.queryOne('SELECT status FROM cases WHERE id = ?', [doc.case_id]);
       if (parentCase && parentCase.status !== 'OPEN_FOR_QUOTES') {
         return res.status(409).json({
           success: false,
@@ -1728,7 +1771,10 @@ app.delete('/api/documents/:id', authenticate, (req, res) => {
       }
     }
 
-    db.prepare('DELETE FROM case_documents WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
+    if (doc.blob_url && process.env.BLOB_READ_WRITE_TOKEN) {
+      await blobDel(doc.blob_url).catch(() => {});
+    }
+    await db.execute('DELETE FROM case_documents WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
     return res.json({ success: true, deletedId: req.params.id });
   } catch (err) {
     return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to remove document.' } });
@@ -1736,15 +1782,13 @@ app.delete('/api/documents/:id', authenticate, (req, res) => {
 });
 
 // Personal Profile (Self-only read & edit; allowlisted fields)
-app.get('/api/profile/me', authenticate, (req, res) => {
-  const row = db
-    .prepare(
+app.get('/api/profile/me', authenticate, async (req, res) => {
+  const row = (await db.queryOne(
       `SELECT id, email, phone, full_name, role, credential_id, institution, experience_years,
               kyc_status, rejection_reason, city, jurisdiction, bio, practice_areas, languages,
               consultation_types, consultation_fee, availability, service_scope, exclusions, is_public_listed
        FROM users WHERE id = ?`
-    )
-    .get(req.user.id);
+    , [req.user.id]));
   if (!row) {
     return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Profile not found.' } });
   }
@@ -1762,7 +1806,7 @@ app.get('/api/profile/me', authenticate, (req, res) => {
   });
 });
 
-app.patch('/api/profile/me', authenticate, (req, res) => {
+app.patch('/api/profile/me', authenticate, async (req, res) => {
   try {
     const body = req.body || {};
     const fullName = typeof body.fullName === 'string' && body.fullName.trim().length >= 2 ? body.fullName.trim().slice(0, 120) : req.user.full_name;
@@ -1781,7 +1825,7 @@ app.patch('/api/profile/me', authenticate, (req, res) => {
       const exclusions = Array.isArray(body.exclusions) ? JSON.stringify(body.exclusions.slice(0, 8)) : undefined;
       const isPublicListed = typeof body.isPublicListed === 'boolean' && req.user.kyc_status === 'VERIFIED' ? (body.isPublicListed ? 1 : 0) : undefined;
 
-      db.prepare(`
+      await db.execute(`
         UPDATE users SET
           full_name = ?, phone = ?, city = COALESCE(?, city),
           jurisdiction = COALESCE(?, jurisdiction), bio = COALESCE(?, bio),
@@ -1790,15 +1834,11 @@ app.patch('/api/profile/me', authenticate, (req, res) => {
           availability = COALESCE(?, availability), service_scope = COALESCE(?, service_scope),
           exclusions = COALESCE(?, exclusions), is_public_listed = COALESCE(?, is_public_listed)
         WHERE id = ?
-      `).run(
-        fullName, phone, city, jurisdiction, bio, practiceAreas, languages,
-        consultationTypes, consultationFee, availability, serviceScope, exclusions, isPublicListed, req.user.id
-      );
+      `, [fullName, phone, city, jurisdiction, bio, practiceAreas, languages,
+        consultationTypes, consultationFee, availability, serviceScope, exclusions, isPublicListed, req.user.id]);
     } else {
       // Clients, Students, and Admins cannot publicly list their profile
-      db.prepare('UPDATE users SET full_name = ?, phone = ?, city = COALESCE(?, city), is_public_listed = 0 WHERE id = ?').run(
-        fullName, phone, city, req.user.id
-      );
+      await db.execute('UPDATE users SET full_name = ?, phone = ?, city = COALESCE(?, city), is_public_listed = 0 WHERE id = ?', [fullName, phone, city, req.user.id]);
     }
 
     return res.json({ success: true });
@@ -1808,18 +1848,16 @@ app.patch('/api/profile/me', authenticate, (req, res) => {
 });
 
 // Approved Public Advocate Directory (Strictly allowlisted public fields only; no email/phone/rating)
-app.get('/api/advocates', authenticate, (_req, res) => {
+app.get('/api/advocates', authenticate, async (_req, res) => {
   try {
-    const rows = db
-      .prepare(`
+    const rows = (await db.queryAll(`
         SELECT id, full_name, credential_id, institution, experience_years, city, jurisdiction,
                bio, practice_areas, languages, consultation_types, consultation_fee, availability,
                service_scope, exclusions
         FROM users
         WHERE role = 'ADVOCATE' AND kyc_status = 'VERIFIED' AND is_disabled = 0 AND is_public_listed = 1
         ORDER BY experience_years DESC
-      `)
-      .all();
+      `));
     return res.json({
       success: true,
       advocates: rows.map((r) => ({
@@ -1849,13 +1887,13 @@ app.get('/api/advocates', authenticate, (_req, res) => {
 });
 
 // Scoped Consultations (Client owner or assigned Advocate only)
-app.get('/api/consultations', authenticate, (req, res) => {
+app.get('/api/consultations', authenticate, async (req, res) => {
   try {
     let rows = [];
     if (req.user.role === 'CLIENT') {
-      rows = db.prepare('SELECT * FROM consultations WHERE client_id = ? ORDER BY created_at DESC').all(req.user.id);
+      rows = await db.queryAll('SELECT * FROM consultations WHERE client_id = ? ORDER BY created_at DESC', [req.user.id]);
     } else if (req.user.role === 'ADVOCATE') {
-      rows = db.prepare('SELECT * FROM consultations WHERE advocate_id = ? ORDER BY created_at DESC').all(req.user.id);
+      rows = await db.queryAll('SELECT * FROM consultations WHERE advocate_id = ? ORDER BY created_at DESC', [req.user.id]);
     }
     return res.json({
       success: true,
@@ -1879,13 +1917,13 @@ app.get('/api/consultations', authenticate, (req, res) => {
   }
 });
 
-function createNotification(userId, category, title, detail) {
+async function createNotification(userId, category, title, detail) {
   if (!userId) return;
   try {
-    db.prepare(`
+    await db.execute(`
       INSERT INTO notifications (id, user_id, category, title, detail, read, created_at)
       VALUES (?, ?, ?, ?, ?, 0, ?)
-    `).run(generateId('ntf'), userId, category, String(title).slice(0, 160), String(detail).slice(0, 400), Date.now());
+    `, [generateId('ntf'), userId, category, String(title).slice(0, 160), String(detail).slice(0, 400), Date.now()]);
   } catch {
     // non-fatal
   }
@@ -1900,12 +1938,10 @@ const CONSULTATION_TRANSITIONS = {
   CANCELLED: new Set([]),
 };
 
-app.post('/api/consultations', authenticate, requireRole('CLIENT'), (req, res) => {
+app.post('/api/consultations', authenticate, requireRole('CLIENT'), async (req, res) => {
   try {
     const { advocateId, caseId, caseTitle, dateIso, localTime, type } = req.body || {};
-    const adv = db
-      .prepare("SELECT id, full_name FROM users WHERE id = ? AND role = 'ADVOCATE' AND kyc_status = 'VERIFIED' AND is_disabled = 0")
-      .get(advocateId);
+    const adv = (await db.queryOne("SELECT id, full_name FROM users WHERE id = ? AND role = 'ADVOCATE' AND kyc_status = 'VERIFIED' AND is_disabled = 0", [advocateId]));
     if (!adv) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Verified advocate not found.' } });
     }
@@ -1917,7 +1953,7 @@ app.post('/api/consultations', authenticate, requireRole('CLIENT'), (req, res) =
         : 'Consultation request';
 
     if (caseId) {
-      const ownedCase = db.prepare('SELECT id, client_id, title FROM cases WHERE id = ?').get(String(caseId));
+      const ownedCase = await db.queryOne('SELECT id, client_id, title FROM cases WHERE id = ?', [String(caseId)]);
       if (!ownedCase || ownedCase.client_id !== req.user.id) {
         return res.status(403).json({
           success: false,
@@ -1956,11 +1992,9 @@ app.post('/api/consultations', authenticate, requireRole('CLIENT'), (req, res) =
       });
     }
 
-    const conflict = db
-      .prepare(
+    const conflict = (await db.queryOne(
         "SELECT id FROM consultations WHERE advocate_id = ? AND date_iso = ? AND local_time = ? AND status IN ('SCHEDULED', 'CONFIRMED', 'RESCHEDULED')"
-      )
-      .get(adv.id, chosenDate, chosenTime);
+      , [adv.id, chosenDate, chosenTime]));
     if (conflict) {
       return res.status(409).json({
         success: false,
@@ -1969,11 +2003,10 @@ app.post('/api/consultations', authenticate, requireRole('CLIENT'), (req, res) =
     }
 
     const id = generateId('con');
-    db.prepare(`
+    await db.execute(`
       INSERT INTO consultations (id, case_id, case_title, client_id, advocate_id, advocate_name, date_iso, local_time, type, status)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SCHEDULED')
-    `).run(
-      id,
+    `, [id,
       verifiedCaseId,
       resolvedCaseTitle,
       req.user.id,
@@ -1981,16 +2014,15 @@ app.post('/api/consultations', authenticate, requireRole('CLIENT'), (req, res) =
       adv.full_name,
       chosenDate,
       chosenTime,
-      chosenType || 'Video'
-    );
+      chosenType || 'Video']);
 
-    createNotification(
+    await createNotification(
       adv.id,
       'consultation',
       'New consultation request',
       `${req.user.full_name} requested a ${chosenType || 'Video'} consultation on ${chosenDate} (${chosenTime}).`
     );
-    createNotification(
+    await createNotification(
       req.user.id,
       'consultation',
       `Consultation requested with ${adv.full_name}`,
@@ -2003,9 +2035,9 @@ app.post('/api/consultations', authenticate, requireRole('CLIENT'), (req, res) =
   }
 });
 
-app.patch('/api/consultations/:id', authenticate, (req, res) => {
+app.patch('/api/consultations/:id', authenticate, async (req, res) => {
   try {
-    const row = db.prepare('SELECT * FROM consultations WHERE id = ?').get(req.params.id);
+    const row = await db.queryOne('SELECT * FROM consultations WHERE id = ?', [req.params.id]);
     if (!row || (row.client_id !== req.user.id && row.advocate_id !== req.user.id)) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Consultation not found.' } });
     }
@@ -2044,11 +2076,9 @@ app.patch('/api/consultations/:id', authenticate, (req, res) => {
           error: { code: 'VALIDATION_ERROR', message: 'Rescheduled date cannot be in the past.' },
         });
       }
-      const conflict = db
-        .prepare(
+      const conflict = (await db.queryOne(
           "SELECT id FROM consultations WHERE id != ? AND advocate_id = ? AND date_iso = ? AND local_time = ? AND status IN ('SCHEDULED', 'CONFIRMED', 'RESCHEDULED')"
-        )
-        .get(row.id, row.advocate_id, nextDate, nextTime);
+        , [row.id, row.advocate_id, nextDate, nextTime]));
       if (conflict) {
         return res.status(409).json({
           success: false,
@@ -2057,16 +2087,14 @@ app.patch('/api/consultations/:id', authenticate, (req, res) => {
       }
     }
 
-    db.prepare('UPDATE consultations SET status = ?, date_iso = ?, local_time = ? WHERE id = ?').run(
-      nextStatus,
+    await db.execute('UPDATE consultations SET status = ?, date_iso = ?, local_time = ? WHERE id = ?', [nextStatus,
       nextDate,
       nextTime,
-      row.id
-    );
+      row.id]);
 
     const otherPartyId = req.user.id === row.client_id ? row.advocate_id : row.client_id;
     if (nextStatus !== row.status) {
-      createNotification(
+      await createNotification(
         otherPartyId,
         'consultation',
         `Consultation ${nextStatus.toLowerCase()}`,
@@ -2081,18 +2109,16 @@ app.patch('/api/consultations/:id', authenticate, (req, res) => {
 });
 
 // Scoped Notifications (Self-only)
-app.get('/api/notifications', authenticate, (req, res) => {
-  const rows = db
-    .prepare('SELECT id, category, title, detail, read, created_at FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 50')
-    .all(req.user.id);
+app.get('/api/notifications', authenticate, async (req, res) => {
+  const rows = (await db.queryAll('SELECT id, category, title, detail, read, created_at FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', [req.user.id]));
   return res.json({
     success: true,
     notifications: rows.map((n) => ({ ...n, read: Boolean(n.read) })),
   });
 });
 
-app.patch('/api/notifications/:id/read', authenticate, (req, res) => {
-  db.prepare('UPDATE notifications SET read = 1 WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
+app.patch('/api/notifications/:id/read', authenticate, async (req, res) => {
+  await db.execute('UPDATE notifications SET read = 1 WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
   return res.json({ success: true });
 });
 
@@ -2118,7 +2144,7 @@ const submitQuoteSchema = z.object({
   coverNote: z.string().min(10, 'Cover note must be at least 10 characters').max(1500),
 });
 
-app.post('/api/cases/:id/quotes', authenticate, requireRole('ADVOCATE', 'STUDENT_INTERN'), (req, res) => {
+app.post('/api/cases/:id/quotes', authenticate, requireRole('ADVOCATE', 'STUDENT_INTERN'), async (req, res) => {
   try {
     if (req.user.kyc_status !== 'VERIFIED') {
       return res.status(403).json({
@@ -2168,7 +2194,7 @@ app.post('/api/cases/:id/quotes', authenticate, requireRole('ADVOCATE', 'STUDENT
       }
     }
 
-    const targetCase = db.prepare('SELECT * FROM cases WHERE id = ?').get(caseId);
+    const targetCase = await db.queryOne('SELECT * FROM cases WHERE id = ?', [caseId]);
     if (!targetCase) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Case not found.' } });
     }
@@ -2206,9 +2232,7 @@ app.post('/api/cases/:id/quotes', authenticate, requireRole('ADVOCATE', 'STUDENT
       });
     }
 
-    const existingQuote = db
-      .prepare('SELECT id FROM quotations WHERE case_id = ? AND counsel_id = ?')
-      .get(caseId, req.user.id);
+    const existingQuote = (await db.queryOne('SELECT id FROM quotations WHERE case_id = ? AND counsel_id = ?', [caseId, req.user.id]));
     if (existingQuote) {
       return res.status(409).json({
         success: false,
@@ -2228,11 +2252,10 @@ app.post('/api/cases/:id/quotes', authenticate, requireRole('ADVOCATE', 'STUDENT
         ? 'No formal legal advice, pleading/notice drafting for filing, or court representation. Supervised academic research memo only.'
         : 'Court vakalatnama/appearances, stamp duty, and statutory filing fees excluded unless agreed separately.';
 
-    db.prepare(`
+    await db.execute(`
       INSERT INTO quotations (id, case_id, counsel_id, counsel_name, counsel_type, bar_or_college, experience_years, proposed_fee, turnaround_days, scope_of_work, exclusions, cover_note, status, is_demo)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
-    `).run(
-      quoteId,
+    `, [quoteId,
       caseId,
       req.user.id,
       req.user.full_name,
@@ -2244,11 +2267,10 @@ app.post('/api/cases/:id/quotes', authenticate, requireRole('ADVOCATE', 'STUDENT
       scopeOfWork.trim(),
       (exclusions || defaultExclusions).trim(),
       coverNote.trim(),
-      req.user.is_demo ? 1 : 0
-    );
+      req.user.is_demo ? 1 : 0]);
 
-    const createdQuote = db.prepare('SELECT * FROM quotations WHERE id = ?').get(quoteId);
-    createNotification(
+    const createdQuote = await db.queryOne('SELECT * FROM quotations WHERE id = ?', [quoteId]);
+    await createNotification(
       targetCase.client_id,
       'proposal',
       `New proposal on "${targetCase.title}"`,
@@ -2262,17 +2284,17 @@ app.post('/api/cases/:id/quotes', authenticate, requireRole('ADVOCATE', 'STUDENT
 });
 
 // Client accepts proposal -> Atomic Transaction Locks Case + Logs Demo Escrow + Unlocks Consultation Room
-app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), (req, res) => {
+app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), async (req, res) => {
   try {
     const quoteId = req.params.id;
 
-    const acceptTx = db.transaction(() => {
-      const quote = db.prepare('SELECT * FROM quotations WHERE id = ?').get(quoteId);
+    const acceptTx = () => db.withTransaction(async () => {
+      const quote = await db.queryOne('SELECT * FROM quotations WHERE id = ?', [quoteId]);
       if (!quote) {
         throw { status: 404, code: 'NOT_FOUND', message: 'Proposal not found.' };
       }
 
-      const targetCase = db.prepare('SELECT * FROM cases WHERE id = ?').get(quote.case_id);
+      const targetCase = await db.queryOne('SELECT * FROM cases WHERE id = ?', [quote.case_id]);
       if (!targetCase || targetCase.client_id !== req.user.id) {
         throw { status: 403, code: 'FORBIDDEN', message: 'You do not own this case.' };
       }
@@ -2281,9 +2303,9 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), (req, re
         throw { status: 409, code: 'CASE_ALREADY_ASSIGNED', message: 'Case already assigned.' };
       }
 
-      db.prepare("UPDATE quotations SET status = 'ACCEPTED' WHERE id = ?").run(quoteId);
-      db.prepare("UPDATE quotations SET status = 'REJECTED' WHERE case_id = ? AND id != ?").run(targetCase.id, quoteId);
-      db.prepare("UPDATE cases SET status = 'COUNSEL_ASSIGNED', accepted_quote_id = ? WHERE id = ?").run(quoteId, targetCase.id);
+      await db.execute("UPDATE quotations SET status = 'ACCEPTED' WHERE id = ?", [quoteId]);
+      await db.execute("UPDATE quotations SET status = 'REJECTED' WHERE case_id = ? AND id != ?", [targetCase.id, quoteId]);
+      await db.execute("UPDATE cases SET status = 'COUNSEL_ASSIGNED', accepted_quote_id = ? WHERE id = ?", [quoteId, targetCase.id]);
 
       const platformFee = Math.round(quote.proposed_fee * 0.1);
       const counselPayout = quote.proposed_fee - platformFee;
@@ -2291,19 +2313,19 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), (req, re
 
       if (ENABLE_DEMO_PAYMENTS) {
         escrowId = generateId('esc');
-        db.prepare(`
+        await db.execute(`
           INSERT INTO escrow_transactions (id, case_id, quotation_id, client_id, counsel_id, amount, platform_fee, counsel_payout, status, is_demo, note)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'HELD_IN_ESCROW', 1, 'Demo Escrow Simulation — no real payment card/UPI processed')
-        `).run(escrowId, targetCase.id, quoteId, req.user.id, quote.counsel_id, quote.proposed_fee, platformFee, counselPayout);
+        `, [escrowId, targetCase.id, quoteId, req.user.id, quote.counsel_id, quote.proposed_fee, platformFee, counselPayout]);
       }
 
-      createNotification(
+      await createNotification(
         quote.counsel_id,
         'proposal',
         `Proposal accepted on "${targetCase.title}"`,
         `${req.user.full_name} selected your proposal. Private consultation workspace is now open.`
       );
-      createNotification(
+      await createNotification(
         req.user.id,
         'case',
         `Selected ${quote.counsel_name} for "${targetCase.title}"`,
@@ -2316,7 +2338,7 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), (req, re
     });
 
     const result = acceptTx();
-    const updatedCase = db.prepare('SELECT * FROM cases WHERE id = ?').get(result.caseId);
+    const updatedCase = await db.queryOne('SELECT * FROM cases WHERE id = ?', [result.caseId]);
 
     return res.json({
       success: true,
@@ -2325,7 +2347,7 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), (req, re
         : 'Proposal selected. Consultation room unlocked (online payments disabled in this environment).',
       escrowId: result.escrowId,
       paymentsEnabled: ENABLE_DEMO_PAYMENTS,
-      case: hydrateCases([updatedCase], req.user)[0],
+      case: await hydrateCases([updatedCase], req.user)[0],
     });
   } catch (err) {
     if (err.status) {
@@ -2340,8 +2362,8 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), (req, re
 // 3. CONSULTATION ROOM (STRICTLY AUTHORIZED PROTOTYPE)
 // ==========================================
 
-function authorizeConsultationRoom(user, caseId) {
-  const targetCase = db.prepare('SELECT * FROM cases WHERE id = ?').get(caseId);
+async function authorizeConsultationRoom(user, caseId) {
+  const targetCase = await db.queryOne('SELECT * FROM cases WHERE id = ?', [caseId]);
   if (!targetCase) {
     return { allowed: false, status: 404, code: 'NOT_FOUND', message: 'Case not found.' };
   }
@@ -2355,8 +2377,8 @@ function authorizeConsultationRoom(user, caseId) {
     };
   }
 
-  const acceptedQuote = db.prepare('SELECT * FROM quotations WHERE id = ?').get(targetCase.accepted_quote_id);
-  const hasExceptionalGrant = user.role === 'ADMIN' && hasActiveAdminGrant(user.id, 'CASE', caseId);
+  const acceptedQuote = await db.queryOne('SELECT * FROM quotations WHERE id = ?', [targetCase.accepted_quote_id]);
+  const hasExceptionalGrant = user.role === 'ADMIN' && await hasActiveAdminGrant(user.id, 'CASE', caseId);
   const isParticipant =
     targetCase.client_id === user.id ||
     (acceptedQuote && acceptedQuote.counsel_id === user.id) ||
@@ -2377,8 +2399,8 @@ function authorizeConsultationRoom(user, caseId) {
   return { allowed: true, targetCase, acceptedQuote };
 }
 
-app.get('/api/cases/:id/room', authenticate, (req, res) => {
-  const authCheck = authorizeConsultationRoom(req.user, req.params.id);
+app.get('/api/cases/:id/room', authenticate, async (req, res) => {
+  const authCheck = await authorizeConsultationRoom(req.user, req.params.id);
   if (!authCheck.allowed) {
     return res.status(authCheck.status).json({
       success: false,
@@ -2386,19 +2408,17 @@ app.get('/api/cases/:id/room', authenticate, (req, res) => {
     });
   }
 
-  const msgs = db
-    .prepare('SELECT * FROM consultation_messages WHERE case_id = ? ORDER BY created_at ASC')
-    .all(req.params.id);
+  const msgs = (await db.queryAll('SELECT * FROM consultation_messages WHERE case_id = ? ORDER BY created_at ASC', [req.params.id]));
 
   return res.json({
     success: true,
-    case: hydrateCases([authCheck.targetCase], req.user)[0],
+    case: await hydrateCases([authCheck.targetCase], req.user)[0],
     messages: msgs,
   });
 });
 
-app.post('/api/cases/:id/room/messages', authenticate, (req, res) => {
-  const authCheck = authorizeConsultationRoom(req.user, req.params.id);
+app.post('/api/cases/:id/room/messages', authenticate, async (req, res) => {
+  const authCheck = await authorizeConsultationRoom(req.user, req.params.id);
   if (!authCheck.allowed) {
     return res.status(authCheck.status).json({
       success: false,
@@ -2412,19 +2432,19 @@ app.post('/api/cases/:id/room/messages', authenticate, (req, res) => {
   }
 
   const msgId = generateId('msg');
-  db.prepare(`
+  await db.execute(`
     INSERT INTO consultation_messages (id, case_id, sender_id, sender_name, sender_role, content)
     VALUES (?, ?, ?, ?, ?, ?)
-  `).run(msgId, req.params.id, req.user.id, req.user.full_name, req.user.role, content);
+  `, [msgId, req.params.id, req.user.id, req.user.full_name, req.user.role, content]);
 
-  const saved = db.prepare('SELECT * FROM consultation_messages WHERE id = ?').get(msgId);
+  const saved = await db.queryOne('SELECT * FROM consultation_messages WHERE id = ?', [msgId]);
   return res.status(201).json({ success: true, message: saved });
 });
 
-app.post('/api/cases/:id/complete', authenticate, requireRole('CLIENT', 'ADMIN'), (req, res) => {
+app.post('/api/cases/:id/complete', authenticate, requireRole('CLIENT', 'ADMIN'), async (req, res) => {
   try {
     const caseId = req.params.id;
-    const targetCase = db.prepare('SELECT * FROM cases WHERE id = ?').get(caseId);
+    const targetCase = await db.queryOne('SELECT * FROM cases WHERE id = ?', [caseId]);
     if (!targetCase) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Case not found.' } });
     }
@@ -2441,12 +2461,12 @@ app.post('/api/cases/:id/complete', authenticate, requireRole('CLIENT', 'ADMIN')
       });
     }
 
-    db.transaction(() => {
-      db.prepare("UPDATE cases SET status = 'COMPLETED' WHERE id = ?").run(caseId);
+    await db.withTransaction(async () => {
+      await db.execute("UPDATE cases SET status = 'COMPLETED' WHERE id = ?", [caseId]);
       if (ENABLE_DEMO_PAYMENTS) {
-        db.prepare("UPDATE escrow_transactions SET status = 'RELEASED', note = 'Marked complete; demo ledger updated' WHERE case_id = ?").run(caseId);
+        await db.execute("UPDATE escrow_transactions SET status = 'RELEASED', note = 'Marked complete; demo ledger updated' WHERE case_id = ?", [caseId]);
       }
-      recordAuditLog({
+      await recordAuditLog({
         actorId: req.user.id,
         actorName: req.user.full_name,
         actorRole: req.user.role,
@@ -2455,7 +2475,7 @@ app.post('/api/cases/:id/complete', authenticate, requireRole('CLIENT', 'ADMIN')
         targetId: caseId,
         reason: 'Case marked completed after consultation/research delivery.',
       });
-    })();
+    });
 
     return res.json({
       success: true,
@@ -2472,17 +2492,17 @@ app.post('/api/cases/:id/complete', authenticate, requireRole('CLIENT', 'ADMIN')
 // 4. ADMIN PORTAL ROUTES (STRICT ADMIN RBAC + AUDIT LOGS)
 // ==========================================
 
-app.get('/api/admin/overview', authenticate, requireRole('ADMIN'), (req, res) => {
+app.get('/api/admin/overview', authenticate, requireRole('ADMIN'), async (req, res) => {
   try {
     // Routine Admin overview uses privacy-safe operational metadata only (hydrateCases strips narratives/docs)
-    const allCases = hydrateCases(db.prepare('SELECT * FROM cases ORDER BY created_at DESC').all(), req.user);
-    const users = db
-      .prepare('SELECT id, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, is_disabled, is_demo, created_at FROM users ORDER BY created_at DESC')
-      .all();
-    const escrows = db.prepare('SELECT * FROM escrow_transactions ORDER BY created_at DESC').all().map(formatEscrowRow);
-    const auditLogs = db
-      .prepare('SELECT id, actor_id as actorId, actor_name as actorName, actor_role as actorRole, action, target_type as targetType, target_id as targetId, reason, created_at as createdAt FROM audit_logs ORDER BY created_at DESC LIMIT 100')
-      .all();
+    const allCases = await hydrateCases(await db.queryAll('SELECT * FROM cases ORDER BY created_at DESC'), req.user);
+    const users = await db.queryAll(
+      'SELECT id, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, is_disabled, is_demo, created_at FROM users ORDER BY created_at DESC'
+    );
+    const escrows = (await db.queryAll('SELECT * FROM escrow_transactions ORDER BY created_at DESC')).map(formatEscrowRow);
+    const auditLogs = await db.queryAll(
+      'SELECT id, actor_id as actorId, actor_name as actorName, actor_role as actorRole, action, target_type as targetType, target_id as targetId, reason, created_at as createdAt FROM audit_logs ORDER BY created_at DESC LIMIT 100'
+    );
 
     return res.json({
       success: true,
@@ -2497,7 +2517,7 @@ app.get('/api/admin/overview', authenticate, requireRole('ADMIN'), (req, res) =>
 });
 
 // Case Moderation (Operational metadata only; requires reauth + written reason)
-app.patch('/api/admin/cases/:caseId/moderate', authenticate, requireRole('ADMIN'), requireAdminReauth, (req, res) => {
+app.patch('/api/admin/cases/:caseId/moderate', authenticate, requireRole('ADMIN'), requireAdminReauth, async (req, res) => {
   try {
     const { hidden, reason } = req.body || {};
     if (typeof hidden !== 'boolean' || !reason || String(reason).trim().length < 5) {
@@ -2506,17 +2526,15 @@ app.patch('/api/admin/cases/:caseId/moderate', authenticate, requireRole('ADMIN'
         error: { code: 'VALIDATION_ERROR', message: 'Moderation state and a written reason (min 5 characters) are required.' },
       });
     }
-    const target = db.prepare('SELECT id FROM cases WHERE id = ?').get(req.params.caseId);
+    const target = await db.queryOne('SELECT id FROM cases WHERE id = ?', [req.params.caseId]);
     if (!target) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Case not found.' } });
     }
-    db.transaction(() => {
-      db.prepare('UPDATE cases SET is_moderated_hidden = ?, moderation_note = ? WHERE id = ?').run(
-        hidden ? 1 : 0,
+    await db.withTransaction(async () => {
+      await db.execute('UPDATE cases SET is_moderated_hidden = ?, moderation_note = ? WHERE id = ?', [hidden ? 1 : 0,
         String(reason).trim(),
-        target.id
-      );
-      recordAuditLog({
+        target.id]);
+      await recordAuditLog({
         actorId: req.user.id,
         actorName: req.user.full_name,
         actorRole: req.user.role,
@@ -2525,7 +2543,7 @@ app.patch('/api/admin/cases/:caseId/moderate', authenticate, requireRole('ADMIN'
         targetId: target.id,
         reason: String(reason).trim(),
       });
-    })();
+    });
     return res.json({ success: true, caseId: target.id, isModeratedHidden: hidden });
   } catch (err) {
     return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Moderation update failed.' } });
@@ -2533,7 +2551,7 @@ app.patch('/api/admin/cases/:caseId/moderate', authenticate, requireRole('ADMIN'
 });
 
 // Exceptional Support Access (15-minute time-limited, reason-coded, reauthenticated, audited)
-app.post('/api/admin/exceptional-access', authenticate, requireRole('ADMIN'), requireAdminReauth, (req, res) => {
+app.post('/api/admin/exceptional-access', authenticate, requireRole('ADMIN'), requireAdminReauth, async (req, res) => {
   try {
     const { targetType = 'CASE', targetId, reason } = req.body || {};
     if (targetType !== 'CASE' || !targetId || !reason || String(reason).trim().length < 10) {
@@ -2545,7 +2563,7 @@ app.post('/api/admin/exceptional-access', authenticate, requireRole('ADMIN'), re
         },
       });
     }
-    const targetCase = db.prepare('SELECT id FROM cases WHERE id = ?').get(targetId);
+    const targetCase = await db.queryOne('SELECT id FROM cases WHERE id = ?', [targetId]);
     if (!targetCase) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Target case not found.' } });
     }
@@ -2553,13 +2571,13 @@ app.post('/api/admin/exceptional-access', authenticate, requireRole('ADMIN'), re
     const expiresAt = now + 15 * 60 * 1000; // 15 minutes max
     const grantId = generateId('grant');
 
-    db.transaction(() => {
-      db.prepare(`
+    await db.withTransaction(async () => {
+      await db.execute(`
         INSERT INTO admin_access_grants (id, admin_id, target_type, target_id, reason, expires_at, created_at)
         VALUES (?, ?, 'CASE', ?, ?, ?, ?)
-      `).run(grantId, req.user.id, targetCase.id, String(reason).trim(), expiresAt, now);
+      `, [grantId, req.user.id, targetCase.id, String(reason).trim(), expiresAt, now]);
 
-      recordAuditLog({
+      await recordAuditLog({
         actorId: req.user.id,
         actorName: req.user.full_name,
         actorRole: req.user.role,
@@ -2568,7 +2586,7 @@ app.post('/api/admin/exceptional-access', authenticate, requireRole('ADMIN'), re
         targetId: targetCase.id,
         reason: `${String(reason).trim()} (15m window)`,
       });
-    })();
+    });
 
     return res.status(201).json({ success: true, grantId, expiresAt });
   } catch (err) {
@@ -2576,7 +2594,7 @@ app.post('/api/admin/exceptional-access', authenticate, requireRole('ADMIN'), re
   }
 });
 
-app.patch('/api/admin/kyc/:userId/verify', authenticate, requireRole('ADMIN'), requireAdminReauth, (req, res) => {
+app.patch('/api/admin/kyc/:userId/verify', authenticate, requireRole('ADMIN'), requireAdminReauth, async (req, res) => {
   try {
     const { status, reason } = req.body;
     if (!['VERIFIED', 'REJECTED'].includes(status)) {
@@ -2589,20 +2607,18 @@ app.patch('/api/admin/kyc/:userId/verify', authenticate, requireRole('ADMIN'), r
       });
     }
 
-    const user = db.prepare('SELECT id, full_name, role FROM users WHERE id = ?').get(req.params.userId);
+    const user = await db.queryOne('SELECT id, full_name, role FROM users WHERE id = ?', [req.params.userId]);
     if (!user) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'User not found.' } });
     }
 
     const finalReason = status === 'REJECTED' ? reason.trim() : reason?.trim() || 'Credentials reviewed and verified by Admin.';
 
-    db.transaction(() => {
-      db.prepare('UPDATE users SET kyc_status = ?, rejection_reason = ? WHERE id = ?').run(
-        status,
+    await db.withTransaction(async () => {
+      await db.execute('UPDATE users SET kyc_status = ?, rejection_reason = ? WHERE id = ?', [status,
         status === 'REJECTED' ? finalReason : null,
-        req.params.userId
-      );
-      recordAuditLog({
+        req.params.userId]);
+      await recordAuditLog({
         actorId: req.user.id,
         actorName: req.user.full_name,
         actorRole: req.user.role,
@@ -2611,7 +2627,7 @@ app.patch('/api/admin/kyc/:userId/verify', authenticate, requireRole('ADMIN'), r
         targetId: req.params.userId,
         reason: finalReason,
       });
-    })();
+    });
 
     return res.json({ success: true, userId: req.params.userId, kyc_status: status, rejection_reason: status === 'REJECTED' ? finalReason : null });
   } catch (err) {
@@ -2619,7 +2635,7 @@ app.patch('/api/admin/kyc/:userId/verify', authenticate, requireRole('ADMIN'), r
   }
 });
 
-app.post('/api/admin/escrow/:caseId/action', authenticate, requireRole('ADMIN'), requireAdminReauth, (req, res) => {
+app.post('/api/admin/escrow/:caseId/action', authenticate, requireRole('ADMIN'), requireAdminReauth, async (req, res) => {
   try {
     const { action, reason } = req.body;
     if (!['RELEASE', 'DISPUTE', 'REFUND'].includes(action)) {
@@ -2632,22 +2648,20 @@ app.post('/api/admin/escrow/:caseId/action', authenticate, requireRole('ADMIN'),
       });
     }
 
-    const escrow = db.prepare('SELECT * FROM escrow_transactions WHERE case_id = ?').get(req.params.caseId);
+    const escrow = await db.queryOne('SELECT * FROM escrow_transactions WHERE case_id = ?', [req.params.caseId]);
     if (!escrow) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Escrow record not found.' } });
     }
 
     const newStatus = action === 'RELEASE' ? 'RELEASED' : action === 'DISPUTE' ? 'DISPUTED' : 'REFUNDED';
-    db.transaction(() => {
-      db.prepare('UPDATE escrow_transactions SET status = ?, note = ? WHERE case_id = ?').run(
-        newStatus,
+    await db.withTransaction(async () => {
+      await db.execute('UPDATE escrow_transactions SET status = ?, note = ? WHERE case_id = ?', [newStatus,
         reason.trim(),
-        req.params.caseId
-      );
+        req.params.caseId]);
       if (newStatus === 'RELEASED') {
-        db.prepare("UPDATE cases SET status = 'COMPLETED' WHERE id = ?").run(req.params.caseId);
+        await db.execute("UPDATE cases SET status = 'COMPLETED' WHERE id = ?", [req.params.caseId]);
       }
-      recordAuditLog({
+      await recordAuditLog({
         actorId: req.user.id,
         actorName: req.user.full_name,
         actorRole: req.user.role,
@@ -2656,7 +2670,7 @@ app.post('/api/admin/escrow/:caseId/action', authenticate, requireRole('ADMIN'),
         targetId: escrow.id,
         reason: reason.trim(),
       });
-    })();
+    });
 
     return res.json({ success: true, status: newStatus });
   } catch (err) {
@@ -2664,10 +2678,10 @@ app.post('/api/admin/escrow/:caseId/action', authenticate, requireRole('ADMIN'),
   }
 });
 
-app.patch('/api/admin/users/:userId/status', authenticate, requireRole('ADMIN'), requireAdminReauth, (req, res) => {
+app.patch('/api/admin/users/:userId/status', authenticate, requireRole('ADMIN'), requireAdminReauth, async (req, res) => {
   try {
     const { isDisabled, role, reason } = req.body || {};
-    const targetUser = db.prepare('SELECT id, role, is_disabled FROM users WHERE id = ?').get(req.params.userId);
+    const targetUser = await db.queryOne('SELECT id, role, is_disabled FROM users WHERE id = ?', [req.params.userId]);
     if (!targetUser) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'User not found.' } });
     }
@@ -2687,9 +2701,9 @@ app.patch('/api/admin/users/:userId/status', authenticate, requireRole('ADMIN'),
       nextRole = role;
     }
 
-    db.transaction(() => {
-      db.prepare('UPDATE users SET is_disabled = ?, role = ? WHERE id = ?').run(nextDisabled, nextRole, targetUser.id);
-      recordAuditLog({
+    await db.withTransaction(async () => {
+      await db.execute('UPDATE users SET is_disabled = ?, role = ? WHERE id = ?', [nextDisabled, nextRole, targetUser.id]);
+      await recordAuditLog({
         actorId: req.user.id,
         actorName: req.user.full_name,
         actorRole: req.user.role,
@@ -2698,10 +2712,10 @@ app.patch('/api/admin/users/:userId/status', authenticate, requireRole('ADMIN'),
         targetId: targetUser.id,
         reason: typeof reason === 'string' && reason.trim() ? reason.trim() : 'Admin security status update.',
       });
-    })();
+    });
 
     if (nextDisabled === 1 || nextRole !== targetUser.role) {
-      revokeUserSessions(targetUser.id, nextDisabled === 1 ? 'ACCOUNT_DISABLED' : 'ROLE_CHANGED');
+      await revokeUserSessions(targetUser.id, nextDisabled === 1 ? 'ACCOUNT_DISABLED' : 'ROLE_CHANGED');
     }
 
     return res.json({ success: true, userId: targetUser.id, isDisabled: Boolean(nextDisabled), role: nextRole });
@@ -2718,7 +2732,7 @@ const supportSchema = z.object({
   message: z.string().min(10).max(2000),
 });
 
-app.post('/api/support', (req, res) => {
+app.post('/api/support', async (req, res) => {
   const parsed = supportSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -2727,10 +2741,10 @@ app.post('/api/support', (req, res) => {
     });
   }
   const ticketId = generateId('sup');
-  db.prepare(`
+  await db.execute(`
     INSERT INTO support_requests (id, name, email, topic, message)
     VALUES (?, ?, ?, ?, ?)
-  `).run(ticketId, parsed.data.name.trim(), parsed.data.email.trim(), parsed.data.topic.trim(), parsed.data.message.trim());
+  `, [ticketId, parsed.data.name.trim(), parsed.data.email.trim(), parsed.data.topic.trim(), parsed.data.message.trim()]);
   return res.status(201).json({ success: true, ticketId, message: 'Recorded in prototype support log.' });
 });
 
@@ -2738,7 +2752,7 @@ app.post('/api/support', (req, res) => {
 // 5. DOCUMENT PARSING, STATUTES & AI COPILOT
 // ==========================================
 
-app.get('/api/statutes', (_req, res) => {
+app.get('/api/statutes', async (_req, res) => {
   return res.json({ success: true, statutes: STATUTES_CATALOG });
 });
 
@@ -2873,7 +2887,7 @@ let activeUploadCount = 0;
 const MAX_CONCURRENT_UPLOADS = 4;
 const MAX_EXTRACTED_TEXT_CHARS = 50000;
 
-app.post('/api/upload', authenticate, (req, res) => {
+app.post('/api/upload', authenticate, async (req, res) => {
   if (activeUploadCount >= MAX_CONCURRENT_UPLOADS) {
     return res.status(429).json({
       success: false,
@@ -2936,12 +2950,22 @@ app.post('/api/upload', authenticate, (req, res) => {
 
         const analysis = analyzeDocumentLegalSignals(originalName, extractedText);
         const docId = generateId('doc');
+        let blobUrl = null;
 
-        db.prepare(`
-          INSERT INTO case_documents (id, case_id, user_id, name, size, mime_type, extracted_text, word_count, risk_score, estimated_complexity, limitation_guidance, statutory_citations, flags, preview_snippet, is_shared)
-          VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-        `).run(
-          docId,
+        if (process.env.BLOB_READ_WRITE_TOKEN) {
+          const safeName = originalName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
+          const uploaded = await blobPut(`nyaya-docs/${userId}/${docId}-${safeName}`, file.buffer, {
+            access: 'private',
+            contentType: mime || 'application/octet-stream',
+            addRandomSuffix: true,
+          });
+          blobUrl = uploaded.url;
+        }
+
+        await db.execute(`
+          INSERT INTO case_documents (id, case_id, user_id, name, size, mime_type, extracted_text, word_count, risk_score, estimated_complexity, limitation_guidance, statutory_citations, flags, preview_snippet, is_shared, blob_url)
+          VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+        `, [docId,
           userId,
           originalName,
           file.size,
@@ -2953,8 +2977,8 @@ app.post('/api/upload', authenticate, (req, res) => {
           analysis.limitationGuidance,
           JSON.stringify(analysis.statutoryCitations),
           JSON.stringify(analysis.flags),
-          analysis.previewSnippet
-        );
+          analysis.previewSnippet,
+          blobUrl]);
 
         processedDocs.push({
           id: docId,
@@ -2968,7 +2992,7 @@ app.post('/api/upload', authenticate, (req, res) => {
         });
       }
 
-      createNotification(
+      await createNotification(
         userId,
         'document',
         `Saved ${processedDocs.length} private document${processedDocs.length > 1 ? 's' : ''}`,
@@ -3414,11 +3438,9 @@ const clientDraftSchema = z.object({
   structuredSummary: z.record(z.string().max(4000)).optional().default({}),
 });
 
-app.get('/api/client/drafts', authenticate, requireRole('CLIENT'), (req, res) => {
+app.get('/api/client/drafts', authenticate, requireRole('CLIENT'), async (req, res) => {
   try {
-    const rows = db
-      .prepare('SELECT * FROM client_drafts WHERE user_id = ? ORDER BY updated_at DESC LIMIT 20')
-      .all(req.user.id);
+    const rows = (await db.queryAll('SELECT * FROM client_drafts WHERE user_id = ? ORDER BY updated_at DESC LIMIT 20', [req.user.id]));
     return res.json({
       success: true,
       drafts: rows.map((r) => ({
@@ -3443,7 +3465,7 @@ app.get('/api/client/drafts', authenticate, requireRole('CLIENT'), (req, res) =>
   }
 });
 
-app.put('/api/client/drafts/:id', authenticate, requireRole('CLIENT'), (req, res) => {
+app.put('/api/client/drafts/:id', authenticate, requireRole('CLIENT'), async (req, res) => {
   try {
     const draftId = String(req.params.id || '').trim();
     if (!draftId || draftId.length > 100) {
@@ -3457,14 +3479,14 @@ app.put('/api/client/drafts/:id', authenticate, requireRole('CLIENT'), (req, res
       });
     }
 
-    const existing = db.prepare('SELECT user_id FROM client_drafts WHERE id = ?').get(draftId);
+    const existing = await db.queryOne('SELECT user_id FROM client_drafts WHERE id = ?', [draftId]);
     if (existing && existing.user_id !== req.user.id) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Draft not found.' } });
     }
 
     const d = parsed.data;
     const nowIso = new Date().toISOString();
-    db.prepare(`
+    await db.execute(`
       INSERT INTO client_drafts (
         id, user_id, title, category, jurisdiction, incident_date, urgency,
         summary, case_notes, pii_redacted, recipient_mode, selected_advocate_ids, transcript, structured_summary, updated_at
@@ -3484,8 +3506,7 @@ app.put('/api/client/drafts/:id', authenticate, requireRole('CLIENT'), (req, res
         transcript = excluded.transcript,
         structured_summary = excluded.structured_summary,
         updated_at = excluded.updated_at
-    `).run(
-      draftId,
+    `, [draftId,
       req.user.id,
       d.title,
       d.category,
@@ -3499,8 +3520,7 @@ app.put('/api/client/drafts/:id', authenticate, requireRole('CLIENT'), (req, res
       JSON.stringify(d.selectedAdvocateIds),
       JSON.stringify(d.transcript),
       JSON.stringify(d.structuredSummary || {}),
-      nowIso
-    );
+      nowIso]);
 
     return res.json({ success: true, id: draftId, updatedAt: nowIso });
   } catch {
@@ -3508,27 +3528,27 @@ app.put('/api/client/drafts/:id', authenticate, requireRole('CLIENT'), (req, res
   }
 });
 
-app.delete('/api/client/drafts/:id', authenticate, requireRole('CLIENT'), (req, res) => {
+app.delete('/api/client/drafts/:id', authenticate, requireRole('CLIENT'), async (req, res) => {
   try {
-    const existing = db.prepare('SELECT user_id FROM client_drafts WHERE id = ?').get(req.params.id);
+    const existing = await db.queryOne('SELECT user_id FROM client_drafts WHERE id = ?', [req.params.id]);
     if (!existing || existing.user_id !== req.user.id) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Draft not found.' } });
     }
-    db.prepare('DELETE FROM client_drafts WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
+    await db.execute('DELETE FROM client_drafts WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
     return res.json({ success: true });
   } catch {
     return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to delete draft.' } });
   }
 });
 
-app.post('/api/config', authenticate, requireRole('ADMIN'), requireAdminReauth, (req, res) => {
+app.post('/api/config', authenticate, requireRole('ADMIN'), requireAdminReauth, async (req, res) => {
   const { geminiKey, openaiKey } = req.body;
   if (geminiKey !== undefined) dynamicConfig.geminiKey = geminiKey;
   if (openaiKey !== undefined) dynamicConfig.openaiKey = openaiKey;
   return res.json({ success: true, hasGemini: !!dynamicConfig.geminiKey, hasOpenAI: !!dynamicConfig.openaiKey });
 });
 
-app.get('/api/config', (_req, res) => {
+app.get('/api/config', async (_req, res) => {
   return res.json({
     hasGemini: !!(dynamicConfig.geminiKey || process.env.GEMINI_API_KEY),
     hasOpenAI: !!(dynamicConfig.openaiKey || process.env.OPENAI_API_KEY),
@@ -3545,7 +3565,7 @@ const audioTranscribeUpload = multer({
   },
 });
 
-app.post('/api/transcribe', authenticate, chatLimiter, (req, res) => {
+app.post('/api/transcribe', authenticate, chatLimiter, async (req, res) => {
   audioTranscribeUpload.single('audio')(req, res, async (uploadErr) => {
     if (uploadErr) {
       return res.status(400).json({
@@ -3952,16 +3972,14 @@ ${docReminder}`;
 }
 
 // Client / Account Self-Service Data Export & Account Deletion
-app.get('/api/account/export', authenticate, (req, res) => {
+app.get('/api/account/export', authenticate, async (req, res) => {
   try {
-    const profile = db
-      .prepare('SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, auth_provider, email_verified, created_at FROM users WHERE id = ?')
-      .get(req.user.id);
-    const drafts = db.prepare('SELECT * FROM client_drafts WHERE user_id = ?').all(req.user.id);
-    const cases = db.prepare('SELECT * FROM cases WHERE client_id = ?').all(req.user.id);
-    const documents = db.prepare('SELECT id, case_id, name, size, mime_type, extracted_text, is_shared, created_at FROM case_documents WHERE user_id = ?').all(req.user.id);
-    const consultations = db.prepare('SELECT * FROM consultations WHERE client_id = ? OR advocate_id = ?').all(req.user.id, req.user.id);
-    const notifications = db.prepare('SELECT * FROM notifications WHERE user_id = ?').all(req.user.id);
+    const profile = (await db.queryOne('SELECT id, email, phone, full_name, role, credential_id, institution, experience_years, kyc_status, auth_provider, email_verified, created_at FROM users WHERE id = ?', [req.user.id]));
+    const drafts = await db.queryAll('SELECT * FROM client_drafts WHERE user_id = ?', [req.user.id]);
+    const cases = await db.queryAll('SELECT * FROM cases WHERE client_id = ?', [req.user.id]);
+    const documents = await db.queryAll('SELECT id, case_id, name, size, mime_type, extracted_text, is_shared, created_at FROM case_documents WHERE user_id = ?', [req.user.id]);
+    const consultations = await db.queryAll('SELECT * FROM consultations WHERE client_id = ? OR advocate_id = ?', [req.user.id, req.user.id]);
+    const notifications = await db.queryAll('SELECT * FROM notifications WHERE user_id = ?', [req.user.id]);
 
     res.setHeader('Content-Disposition', `attachment; filename="nyaya-export-${req.user.id}.json"`);
     return res.json({
@@ -3978,7 +3996,7 @@ app.get('/api/account/export', authenticate, (req, res) => {
   }
 });
 
-app.delete('/api/account', authenticate, (req, res) => {
+app.delete('/api/account', authenticate, async (req, res) => {
   try {
     if (req.user.role === 'ADMIN') {
       return res.status(403).json({
@@ -3986,9 +4004,7 @@ app.delete('/api/account', authenticate, (req, res) => {
         error: { code: 'FORBIDDEN', message: 'Admin accounts cannot self-delete via this endpoint.' },
       });
     }
-    const activeCases = db
-      .prepare("SELECT id FROM cases WHERE client_id = ? AND status = 'COUNSEL_ASSIGNED'")
-      .all(req.user.id);
+    const activeCases = (await db.queryAll("SELECT id FROM cases WHERE client_id = ? AND status = 'COUNSEL_ASSIGNED'", [req.user.id]));
     if (activeCases.length > 0) {
       return res.status(409).json({
         success: false,
@@ -3996,18 +4012,18 @@ app.delete('/api/account', authenticate, (req, res) => {
       });
     }
 
-    db.transaction(() => {
-      db.prepare('DELETE FROM consultations WHERE client_id = ? OR advocate_id = ?').run(req.user.id, req.user.id);
-      db.prepare('DELETE FROM case_documents WHERE user_id = ?').run(req.user.id);
-      db.prepare('DELETE FROM quotations WHERE counsel_id = ?').run(req.user.id);
-      db.prepare('DELETE FROM cases WHERE client_id = ?').run(req.user.id);
-      db.prepare('DELETE FROM client_drafts WHERE user_id = ?').run(req.user.id);
-      db.prepare('DELETE FROM notifications WHERE user_id = ?').run(req.user.id);
-      db.prepare('DELETE FROM email_verification_tokens WHERE user_id = ?').run(req.user.id);
-      db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(req.user.id);
-      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
-      db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id);
-    })();
+    await db.withTransaction(async () => {
+      await db.execute('DELETE FROM consultations WHERE client_id = ? OR advocate_id = ?', [req.user.id, req.user.id]);
+      await db.execute('DELETE FROM case_documents WHERE user_id = ?', [req.user.id]);
+      await db.execute('DELETE FROM quotations WHERE counsel_id = ?', [req.user.id]);
+      await db.execute('DELETE FROM cases WHERE client_id = ?', [req.user.id]);
+      await db.execute('DELETE FROM client_drafts WHERE user_id = ?', [req.user.id]);
+      await db.execute('DELETE FROM notifications WHERE user_id = ?', [req.user.id]);
+      await db.execute('DELETE FROM email_verification_tokens WHERE user_id = ?', [req.user.id]);
+      await db.execute('DELETE FROM password_reset_tokens WHERE user_id = ?', [req.user.id]);
+      await db.execute('DELETE FROM sessions WHERE user_id = ?', [req.user.id]);
+      await db.execute('DELETE FROM users WHERE id = ?', [req.user.id]);
+    });
 
     clearAuthCookies(res);
     return res.json({ success: true, message: 'Account and private drafts permanently deleted.' });
@@ -4021,7 +4037,7 @@ if (IS_PROD && !process.env.VERCEL) {
   const distDir = path.join(__dirname, '../dist');
   if (fs.existsSync(path.join(distDir, 'index.html'))) {
     app.use(express.static(distDir));
-    app.get('*', (req, res, next) => {
+    app.get('*', async (req, res, next) => {
       if (req.path.startsWith('/api/')) return next();
       return res.sendFile(path.join(distDir, 'index.html'));
     });
