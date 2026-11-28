@@ -1121,3 +1121,607 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
                 {typeof item.badge === 'number' && item.badge > 0 && (
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] ${
+                      isActive ? 'bg-white/20 text-white' : 'bg-[#ECECE5] text-[#111512]'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          {activeRoomCase && (
+            <button
+              type="button"
+              onClick={() => navigateTo('room', activeRoomCase.id)}
+              className={`w-full px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition ${
+                activePage === 'room'
+                  ? 'bg-[#3B5611] text-white'
+                  : 'bg-[#EAF4D3] text-[#24370A] hover:bg-[#ddf0b4]'
+              }`}
+            >
+              <Video className="w-4 h-4" />
+              <span>Private room</span>
+            </button>
+          )}
+        </nav>
+
+        <div className="p-3 border-t border-stone-200 space-y-1">
+          <button
+            type="button"
+            onClick={() => navigateTo('notifications')}
+            className={`w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between ${
+              activePage === 'notifications' ? 'bg-[#111512] text-white' : 'text-[#434A45] hover:bg-[#F7F7F3]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2.5">
+              <Bell className="w-4 h-4" />
+              <span>Notifications</span>
+            </span>
+            {unreadCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] bg-[#C5F154] text-[#111512] font-bold">
+                {unreadCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo('profile')}
+            className={`w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2.5 ${
+              activePage === 'profile' ? 'bg-[#111512] text-white' : 'text-[#434A45] hover:bg-[#F7F7F3]'
+            }`}
+          >
+            <User className="w-4 h-4" />
+            <span>Profile, privacy &amp; help</span>
+          </button>
+        </div>
+      </aside>
+      )}
+
+      {/* Main Content Area */}
+      <div className={`flex-1 flex flex-col min-w-0 ${hideChromeForConversation ? '' : 'lg:pl-64'}`}>
+        {/* Top Bar (Mobile/Tablet Menu + Desktop Profile/Privacy Indicator) */}
+        {!hideChromeForConversation && (
+        <header className="sticky top-0 z-20 bg-[#F7F7F3]/95 backdrop-blur-xs border-b border-stone-200 px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open client menu"
+              className="lg:hidden px-2.5 py-1.5 rounded-lg bg-white border border-stone-300 text-xs font-semibold text-[#111512] inline-flex items-center gap-1.5"
+            >
+              <Menu className="w-4 h-4" />
+              <span>Menu</span>
+            </button>
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-[#464D45]">
+              <Lock className="w-3.5 h-3.5 text-[#3B5611]" aria-hidden="true" />
+              <span>Private workspace · Drafts stay private until you confirm</span>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 relative">
+            <button
+              type="button"
+              onClick={() => navigateTo('conversation')}
+              className="lg:hidden px-3 py-1.5 rounded-lg bg-[#C5F154] text-[#111512] font-bold text-xs"
+            >
+              + Case
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('notifications')}
+              aria-label={`Notifications (${unreadCount} unread)`}
+              className="p-2 rounded-lg bg-white border border-stone-200 text-[#111512] hover:bg-stone-100 relative"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadCount > 0 && (
+                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C5F154] text-[#111512] text-[10px] font-bold flex items-center justify-center">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setProfileMenuOpen((v) => !v)}
+              className="px-3 py-1.5 rounded-lg bg-white border border-stone-200 text-xs font-semibold text-[#111512] inline-flex items-center gap-2 hover:bg-stone-100"
+            >
+              <User className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline max-w-[140px] truncate">{user.full_name}</span>
+            </button>
+
+            {profileMenuOpen && (
+              <div className="absolute right-0 top-12 w-56 rounded-xl bg-white border border-stone-200 shadow-lg p-1.5 z-40">
+                <button
+                  type="button"
+                  onClick={() => navigateTo('profile')}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-[#111512] hover:bg-[#F7F7F3]"
+                >
+                  Profile, privacy &amp; help
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopVoiceAndSpeech();
+                    onLogout();
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-red-700 hover:bg-red-50 inline-flex items-center gap-2"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign out</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
+        )}
+
+        {/* Mobile Drawer */}
+        {mobileNavOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <div className="fixed inset-0 bg-[#0F1210]/50" onClick={() => setMobileNavOpen(false)} />
+            <div className="relative w-72 max-w-[85vw] bg-white h-full p-4 flex flex-col justify-between z-10 overflow-y-auto">
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className="font-display font-bold text-lg text-[#111512]">NYAYA Client</span>
+                  <button type="button" onClick={() => setMobileNavOpen(false)} aria-label="Close menu" className="p-1.5 rounded-lg hover:bg-stone-100">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <nav className="space-y-1">
+                  {navItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigateTo(item.id)}
+                      className={`w-full px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2.5 ${
+                        activePage === item.id ? 'bg-[#111512] text-white' : 'text-[#434A45] hover:bg-[#F7F7F3]'
+                      }`}
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                  {activeRoomCase && (
+                    <button
+                      type="button"
+                      onClick={() => navigateTo('room', activeRoomCase.id)}
+                      className="w-full px-3 py-2.5 rounded-xl text-xs font-semibold bg-[#EAF4D3] text-[#24370A] flex items-center gap-2.5"
+                    >
+                      <Video className="w-4 h-4" />
+                      <span>Private room</span>
+                    </button>
+                  )}
+                </nav>
+              </div>
+              <div className="pt-4 border-t border-stone-200 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => navigateTo('profile')}
+                  className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-[#111512] hover:bg-[#F7F7F3] flex items-center gap-2"
+                >
+                  <User className="w-4 h-4" />
+                  <span>Profile, privacy &amp; help</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopVoiceAndSpeech();
+                    onLogout();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-red-700 hover:bg-red-50 flex items-center gap-2"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Sign out</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Active Page Body */}
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-5">
+          {banner && (
+            <div className="flex items-start justify-between gap-2">
+              <NoticeBanner tone={banner.tone} className="flex-1">
+                {banner.text}
+              </NoticeBanner>
+              <button
+                type="button"
+                onClick={() => setBanner(null)}
+                aria-label="Dismiss notice"
+                className="p-1.5 text-stone-500 hover:text-[#111512]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {activePage === 'overview' && (
+            <ClientOverviewPage
+              user={user}
+              cases={cases}
+              activeDraft={activeDraft}
+              documents={documents}
+              consultations={consultations}
+              notifications={notifications}
+              onStartNewCase={() => {
+                const fresh = createEmptyDraft(drafts.length + 1);
+                setDrafts((prev) => [fresh, ...prev]);
+                setActiveDraftId(fresh.id);
+                setActivePage('conversation');
+              }}
+              onContinueDraft={() => setActivePage('conversation')}
+              onNavigate={navigateTo}
+            />
+          )}
+
+          {activePage === 'conversation' && activeDraft && (
+            <ClientConversationPage
+              draft={activeDraft}
+              documents={documents}
+              mode={mode}
+              isSessionOpen={isConversationSessionOpen}
+              micStatus={micStatus}
+              micError={micError}
+              chatError={chatError}
+              isMuted={isMuted}
+              readAloud={readAloud}
+              speechOutputAvailable={speechOutputAvailable}
+              speechInputSupported={speechInputSupported}
+              transcriptionPaused={transcriptionPaused}
+              isAiLoading={isAiLoading}
+              isSpeaking={isSpeaking}
+              isListening={isSpeechListening}
+              isPaused={isSpeechPaused}
+              audioLevel={audioLevel}
+              speechEnergy={speechEnergy}
+              liveTranscript={liveFinalTranscript}
+              interimTranscript={interimTranscript}
+              isTranscriptUncertain={isTranscriptUncertain}
+              pendingVoiceText={pendingVoiceText}
+              speechLang={speechLang}
+              handsFreeMode={handsFreeMode}
+              silenceTimeoutMs={silenceTimeoutMs}
+              streamingAssistantText={streamingAssistantText}
+              ephemeralPausedReply={ephemeralPausedReply}
+              providerInfo={providerInfo}
+              draftSaveStatus={draftSaveStatus}
+              canRetryLastMessage={Boolean(lastFailedPrompt)}
+              useAttachedDocs={useAttachedDocs}
+              selectedDocIdsForAi={selectedDocIdsForAi}
+              onToggleUseAttachedDocs={() => {
+                setUseAttachedDocs((prev) => {
+                  const next = !prev;
+                  if (next && selectedDocIdsForAi.length === 0) {
+                    const caseDocIds = documents
+                      .filter((d) => d.caseId === activeDraft.id || d.caseId === null)
+                      .map((d) => d.id);
+                    setSelectedDocIdsForAi(caseDocIds);
+                  }
+                  return next;
+                });
+              }}
+              onToggleDocForAi={(docId) => {
+                setSelectedDocIdsForAi((prev) =>
+                  prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
+                );
+              }}
+              onAnalyzeSelectedDocs={() => {
+                setUseAttachedDocs(true);
+                handleSendMessage('', { analyzeDocs: true });
+              }}
+              onServerTranscribe={async (audioBlob: Blob) => {
+                const form = new FormData();
+                form.append('audio', audioBlob, 'speech.webm');
+                form.append('lang', speechLang);
+                const res = await fetch('/api/transcribe', { method: 'POST', body: form });
+                const data = await res.json();
+                if (!res.ok || !data.success) {
+                  throw new Error(data?.error?.message || 'Server transcription is unavailable.');
+                }
+                if (data.transcript) {
+                  setPendingVoiceText((prev) =>
+                    prev ? `${prev} ${data.transcript}`.trim() : data.transcript
+                  );
+                  setMicStatus('Transcript ready');
+                }
+              }}
+              onChangePendingVoiceText={setPendingVoiceText}
+              onSendPendingVoiceText={() => {
+                const toSend = pendingVoiceText.trim();
+                if (!toSend) return;
+                setPendingVoiceText('');
+                handleSendMessage(toSend);
+              }}
+              onDiscardPendingVoiceText={() => {
+                setPendingVoiceText('');
+                setMicStatus('Ready');
+              }}
+              onContinueSpeakingPendingVoice={() => {
+                handleStartListening();
+              }}
+              onReviewVoiceTranscript={handleReviewVoiceTranscript}
+              onChangeSpeechLang={(lang) => setSpeechLang(lang)}
+              onToggleHandsFreeMode={() => setHandsFreeMode((v) => !v)}
+              onChangeSilenceTimeout={(ms) => setSilenceTimeoutMs(ms)}
+              onStopGenerating={handleStopGenerating}
+              onSkipReveal={handleSkipReveal}
+              onRetryLastMessage={() => {
+                if (lastFailedPrompt) {
+                  handleSendMessage(lastFailedPrompt, { isRetry: true });
+                }
+              }}
+              onRetryDraftSave={() => saveDraftToServer(activeDraft)}
+              onOpenModeSession={(selectedMode) => {
+                setMode(selectedMode);
+                setMicError(null);
+                setChatError(null);
+                setIsConversationSessionOpen(true);
+              }}
+              onCloseModeSession={() => {
+                stopVoiceAndSpeech();
+                setPendingVoiceText('');
+                setIsConversationSessionOpen(false);
+              }}
+              onSwitchModeInSession={(nextMode) => {
+                stopVoiceAndSpeech();
+                setMode(nextMode);
+              }}
+              onStartListening={handleStartListening}
+              onPauseListening={handlePauseListening}
+              onResumeListening={handleResumeListening}
+              onEndVoice={() => {
+                stopVoiceAndSpeech();
+                setPendingVoiceText('');
+              }}
+              onToggleMute={() => {
+                setIsMuted((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    stopTts();
+                    setMicStatus((cur) => (cur === 'Speaking' ? 'Ready' : cur));
+                  }
+                  return next;
+                });
+              }}
+              onToggleReadAloud={() => {
+                setReadAloud((prev) => {
+                  const next = !prev;
+                  if (!next) {
+                    stopTts();
+                    setMicStatus((cur) => (cur === 'Speaking' ? 'Ready' : cur));
+                  }
+                  return next;
+                });
+              }}
+              onReplayLastResponse={() => {
+                const lastReply = [...activeDraft.transcript]
+                  .reverse()
+                  .find((t) => t.speaker === 'NYAYA Assistant');
+                if (lastReply) speakText(lastReply.text);
+              }}
+              onStopSpeaking={() => {
+                stopTts();
+                setMicStatus((cur) => (cur === 'Speaking' ? 'Ready' : cur));
+              }}
+              onToggleTranscriptionPaused={() => setTranscriptionPaused((v) => !v)}
+              onSendMessage={(msg) => handleSendMessage(msg)}
+              onUploadFiles={handleUploadFiles}
+              onRetryUpload={handleRetryUpload}
+              onRemoveDocument={async (docId) => {
+                await fetch(`/api/documents/${docId}`, { method: 'DELETE' }).catch(() => {});
+                setDocuments((prev) => prev.filter((d) => d.id !== docId));
+              }}
+              onUpdateDraft={updateActiveDraft}
+              onEditTranscriptEntry={(entryId, newText) =>
+                updateActiveDraft({
+                  transcript: activeDraft.transcript.map((t) =>
+                    t.id === entryId ? { ...t, text: newText, edited: true } : t
+                  ),
+                })
+              }
+              onRemoveTranscriptEntry={(entryId) =>
+                updateActiveDraft({
+                  transcript: activeDraft.transcript.filter((t) => t.id !== entryId),
+                })
+              }
+              onProceedToReviewShare={() => {
+                stopVoiceAndSpeech();
+                setIsConversationSessionOpen(false);
+                setActivePage('share-review');
+              }}
+            />
+          )}
+
+          {activePage === 'share-review' && activeDraft && (
+            <CaseShareReviewPage
+              draft={activeDraft}
+              documents={documents}
+              advocates={directoryAdvocates}
+              isSubmitting={isSharing}
+              submitError={shareError}
+              onUpdateDraft={updateActiveDraft}
+              onToggleDocInclude={(docId) =>
+                setDocuments((prev) =>
+                  prev.map((d) =>
+                    d.id === docId ? { ...d, includedInShare: d.includedInShare === false } : d
+                  )
+                )
+              }
+              onSavePrivateDraft={() => {
+                setBanner({ tone: 'info', text: 'Saved as a private draft. Nothing was shared.' });
+                setActivePage('cases');
+              }}
+              onConfirmShare={handleConfirmShare}
+              onBackToConversation={() => setActivePage('conversation')}
+            />
+          )}
+
+          {activePage === 'cases' && (
+            <MyCasesPage
+              cases={cases}
+              drafts={drafts}
+              documents={documents}
+              loading={false}
+              error={casesError}
+              selectedCaseId={selectedCaseId}
+              onSelectCase={setSelectedCaseId}
+              onStartNewCase={() => {
+                const fresh = createEmptyDraft(drafts.length + 1);
+                setDrafts((prev) => [fresh, ...prev]);
+                setActiveDraftId(fresh.id);
+                setActivePage('conversation');
+              }}
+              onContinueDraft={(id) => {
+                setActiveDraftId(id);
+                setActivePage('conversation');
+              }}
+              onReviewShareDraft={(id) => {
+                setActiveDraftId(id);
+                setActivePage('share-review');
+              }}
+              onDeleteCase={handleDeleteCase}
+              onDeleteDraft={(id) => setDrafts((prev) => prev.filter((d) => d.id !== id))}
+              onNavigate={navigateTo}
+            />
+          )}
+
+          {activePage === 'documents' && (
+            <MyDocumentsPage
+              documents={documents}
+              cases={[
+                ...drafts.map((d) => ({ id: d.id, title: `${d.title || 'Private draft'} (Draft)` })),
+                ...cases.map((c) => ({ id: c.id, title: c.title })),
+              ]}
+              onUploadFiles={handleUploadFiles}
+              onRenameDocument={async (docId, newName) => {
+                await fetch(`/api/documents/${docId}`, {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ name: newName }),
+                }).catch(() => {});
+                setDocuments((prev) => prev.map((d) => (d.id === docId ? { ...d, name: newName } : d)));
+              }}
+              onAssociateCase={async (docId, caseId, caseTitle) => {
+                await fetch(`/api/documents/${docId}`, {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ caseId }),
+                }).catch(() => {});
+                setDocuments((prev) =>
+                  prev.map((d) => (d.id === docId ? { ...d, caseId, caseTitle } : d))
+                );
+              }}
+              onRetryUpload={handleRetryUpload}
+              onRemoveDocument={async (docId) => {
+                await fetch(`/api/documents/${docId}`, { method: 'DELETE' }).catch(() => {});
+                setDocuments((prev) => prev.filter((d) => d.id !== docId));
+              }}
+            />
+          )}
+
+          {activePage === 'advocates' && (
+            <FindAdvocatePage
+              advocates={directoryAdvocates}
+              onViewProfile={(id) => {
+                setSelectedAdvocateId(id);
+                setActivePage('advocate-profile');
+              }}
+              onRequestConsultation={handleRequestConsultation}
+            />
+          )}
+
+          {activePage === 'advocate-profile' && (
+            <AdvocateProfilePage
+              advocate={
+                directoryAdvocates.find((a) => a.id === selectedAdvocateId) ||
+                directoryAdvocates[0]
+              }
+              onBack={() => setActivePage('advocates')}
+              onRequestConsultation={handleRequestConsultation}
+            />
+          )}
+
+          {activePage === 'proposals' && (
+            <ProposalsPage
+              cases={cases}
+              shortlistedIds={shortlistedQuoteIds}
+              onToggleShortlist={(qid) =>
+                setShortlistedQuoteIds((prev) =>
+                  prev.includes(qid) ? prev.filter((id) => id !== qid) : [...prev, qid]
+                )
+              }
+              onAcceptQuote={handleAcceptQuote}
+              onAskQuestion={() => {}}
+              onOpenRoom={(cid) => {
+                setRoomCaseId(cid);
+                setActivePage('room');
+              }}
+            />
+          )}
+
+          {activePage === 'consultations' && (
+            <ConsultationsPage
+              consultations={consultations}
+              onOpenRoom={(cid) => {
+                setRoomCaseId(cid);
+                setActivePage('room');
+              }}
+              onReviewDocuments={() => setActivePage('documents')}
+              onReschedule={(id, dateIso, localTime) =>
+                setConsultations((prev) =>
+                  prev.map((c) => (c.id === id ? { ...c, dateIso, localTime, status: 'RESCHEDULED' } : c))
+                )
+              }
+              onCancelConsultation={(id) =>
+                setConsultations((prev) =>
+                  prev.map((c) => (c.id === id ? { ...c, status: 'CANCELLED', roomStatus: 'Closed' } : c))
+                )
+              }
+            />
+          )}
+
+          {activePage === 'room' && activeRoomCase && (
+            <PrivateRoomPage
+              legalCase={activeRoomCase}
+              quote={activeRoomQuote}
+              sharedDocuments={documents.filter(
+                (d) => d.caseId === activeRoomCase.id && d.sharingStatus === 'SHARED'
+              )}
+              currentUserName={user.full_name}
+              onEndAndReturnToCase={() => {
+                setSelectedCaseId(activeRoomCase.id);
+                setActivePage('cases');
+              }}
+            />
+          )}
+
+          {activePage === 'notifications' && (
+            <NotificationsPage
+              notifications={notifications}
+              prefs={notifPrefs}
+              onTogglePref={(k) => setNotifPrefs((p) => ({ ...p, [k]: !p[k] }))}
+              onMarkRead={(id) =>
+                setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)))
+              }
+              onMarkAllRead={() =>
+                setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+              }
+            />
+          )}
+
+          {activePage === 'profile' && (
+            <ProfilePrivacyHelpPage
+              user={user}
+              cases={cases}
+              documents={documents}
+              sessionKeepSignedIn={sessionKeepSignedIn}
+            />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+};
