@@ -823,3 +823,447 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setActiveAdminView('console')}
+                className={NYAYA_THEME.navTab(activeAdminView === 'console')}
+              >
+                <LayoutDashboard className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Console</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveAdminView('radar')}
+                className={NYAYA_THEME.navTab(activeAdminView === 'radar')}
+              >
+                <Compass className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>All Cases</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveAdminView('statutes')}
+                className={NYAYA_THEME.navTab(activeAdminView === 'statutes')}
+              >
+                <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Bare Acts</span>
+              </button>
+              {hasUnlockedVideoRoom && (
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminView('video')}
+                  className={NYAYA_THEME.navTab(activeAdminView === 'video')}
+                >
+                  <Video className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Rooms</span>
+                </button>
+              )}
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs shrink-0">
+            <button
+              type="button"
+              onClick={() => setLegalInfoTopic('terms')}
+              className="px-2.5 py-1.5 rounded-xl text-[#596058] hover:text-[#111512] hover:bg-[#ECECE5] transition"
+            >
+              Notices
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className={NYAYA_THEME.secondaryBtn}
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Logout</span>
+            </button>
+          </div>
+        </header>
+
+        {activeAdminView === 'console' && (
+          <AdminPortalView
+            token={authToken}
+            onJoinAnyVideoRoom={(c) => {
+              setActiveConsultationCaseId(c.id);
+              setActiveAdminView('video');
+            }}
+            onRefreshCases={fetchCases}
+          />
+        )}
+        {activeAdminView === 'radar' && (
+          <BrowseCasesRadar
+            cases={cases}
+            onSubmitBid={handleSubmitBid}
+            onJoinVideoRoom={(c) => {
+              setActiveConsultationCaseId(c.id);
+              setActiveAdminView('video');
+            }}
+            userRole={authUser.role}
+            kycStatus={authUser.kyc_status}
+          />
+        )}
+        {activeAdminView === 'statutes' && <StatutoryRAGView />}
+        {activeAdminView === 'video' && activeConsultationCase && (
+          <VideoConsultationRoom
+            caseId={activeConsultationCase.id}
+            token={authToken}
+            currentUserName={authUser.full_name}
+            quote={activeConsultationQuote}
+            documents={activeConsultationCase.documents}
+            onEndCall={() => setActiveAdminView('console')}
+            onCompleteEscrow={() => handleCompleteEscrow(activeConsultationCase.id)}
+            isEscrowReleased={activeConsultationCase.status === 'COMPLETED'}
+            canSignOff={true}
+          />
+        )}
+
+        <LegalInfoModal
+          topic={legalInfoTopic}
+          onClose={() => setLegalInfoTopic(null)}
+          onChangeTopic={(t) => setLegalInfoTopic(t)}
+        />
+
+        {reauthModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F1210]/70 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-reauth-title"
+          >
+            <div className="w-full max-w-sm rounded-2xl bg-[#F7F7F3] border border-stone-200 shadow-2xl p-6 text-[#111512]">
+              <h3 id="admin-reauth-title" className="font-display text-lg font-bold tracking-tight">
+                Confirm Administrator Action
+              </h3>
+              <p className="text-xs text-[#464D45] mt-1">
+                Your recent administrator confirmation window expired. Re-enter your password to complete this sensitive action.
+              </p>
+              {reauthError && (
+                <div className="mt-3 p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">
+                  {reauthError}
+                </div>
+              )}
+              <form
+                className="mt-4 space-y-3"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setReauthError(null);
+                  setReauthLoading(true);
+                  try {
+                    const res = await fetch('/api/auth/reauth', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ password: reauthPassword }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok || !data.success) {
+                      setReauthError(data.error?.message || 'Incorrect administrator password.');
+                      setReauthLoading(false);
+                      return;
+                    }
+                    if (data.session) setSessionMeta(data.session);
+                    lastRefreshAtRef.current = Date.now();
+                    setReauthModalOpen(false);
+                    setReauthPassword('');
+                    reauthResolverRef.current?.(true);
+                    reauthResolverRef.current = null;
+                  } catch {
+                    setReauthError('Network error confirming password.');
+                  } finally {
+                    setReauthLoading(false);
+                  }
+                }}
+              >
+                <input
+                  type="password"
+                  required
+                  autoFocus
+                  value={reauthPassword}
+                  onChange={(e) => setReauthPassword(e.target.value)}
+                  placeholder="Administrator password"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-stone-300 text-sm text-[#111512] focus:outline-none focus:border-[#111512]"
+                />
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReauthModalOpen(false);
+                      setReauthPassword('');
+                      reauthResolverRef.current?.(false);
+                      reauthResolverRef.current = null;
+                    }}
+                    className="px-4 py-2 rounded-xl border border-stone-300 text-xs font-semibold text-[#434A45] hover:bg-stone-100"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={reauthLoading}
+                    className="px-4 py-2 rounded-xl bg-[#C5F154] text-[#111512] font-bold text-xs hover:bg-[#d4f878] disabled:opacity-50"
+                  >
+                    {reauthLoading ? 'Verifying...' : 'Confirm & Continue'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ======================================================
+  // 3. ADVOCATE & LAW STUDENT INTERN PORTALS
+  // ======================================================
+  if (authUser.role === 'ADVOCATE' || authUser.role === 'STUDENT_INTERN') {
+    return (
+      <div className={`flex flex-col h-screen w-screen overflow-hidden ${NYAYA_THEME.pageShell}`}>
+        <header className={NYAYA_THEME.topHeader}>
+          <div className="flex items-center flex-wrap gap-2 sm:gap-4">
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="w-7 h-7 rounded-lg bg-[#C5F154] text-[#111512] font-display font-bold flex items-center justify-center text-sm">
+                N
+              </div>
+              <span className="font-display font-bold text-[#111512] tracking-tight hidden sm:inline">NYAYA</span>
+              <span
+                className={`text-[10px] px-2.5 py-0.5 rounded-full font-semibold ${
+                  authUser.role === 'STUDENT_INTERN'
+                    ? NYAYA_THEME.badgePending
+                    : NYAYA_THEME.badgeVerified
+                }`}
+              >
+                {authUser.role === 'STUDENT_INTERN' ? 'STUDENT RESEARCH' : 'ADVOCATE'}
+              </span>
+            </div>
+
+            <nav aria-label="Provider navigation" className="flex items-center flex-wrap gap-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setActiveProView('radar')}
+                className={NYAYA_THEME.navTab(activeProView === 'radar')}
+              >
+                <Compass className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Case Radar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveProView('bids')}
+                className={NYAYA_THEME.navTab(activeProView === 'bids')}
+              >
+                <Briefcase className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{authUser.role === 'STUDENT_INTERN' ? 'Research Proposals' : 'My Proposals'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveProView('statutes')}
+                className={NYAYA_THEME.navTab(activeProView === 'statutes')}
+              >
+                <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Bare Acts</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveProView('profile')}
+                className={NYAYA_THEME.navTab(activeProView === 'profile')}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Profile &amp; KYC</span>
+              </button>
+
+              {hasUnlockedVideoRoom && (
+                <button
+                  type="button"
+                  onClick={() => setActiveProView('video')}
+                  className={NYAYA_THEME.navTab(activeProView === 'video')}
+                >
+                  <Video className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Consultation Room</span>
+                </button>
+              )}
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs shrink-0">
+            <span
+              className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold ${
+                authUser.kyc_status === 'VERIFIED'
+                  ? NYAYA_THEME.badgeVerified
+                  : authUser.kyc_status === 'REJECTED'
+                    ? NYAYA_THEME.badgeRejected
+                    : NYAYA_THEME.badgePending
+              }`}
+            >
+              KYC: {authUser.kyc_status}
+            </span>
+            <button
+              type="button"
+              onClick={() => setLegalInfoTopic('terms')}
+              className="px-2.5 py-1.5 rounded-xl text-[#596058] hover:text-[#111512] hover:bg-[#ECECE5] transition hidden sm:inline"
+            >
+              Role Limits
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className={NYAYA_THEME.secondaryBtn}
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Logout</span>
+            </button>
+          </div>
+        </header>
+
+        {casesError && (
+          <div role="alert" className="px-4 py-2 bg-red-50 border-b border-red-200 text-xs text-red-800">
+            {casesError}
+          </div>
+        )}
+
+        {activeProView === 'radar' && (
+          <BrowseCasesRadar
+            cases={cases}
+            onSubmitBid={handleSubmitBid}
+            onJoinVideoRoom={(c) => {
+              setActiveConsultationCaseId(c.id);
+              setActiveProView('video');
+            }}
+            userRole={authUser.role}
+            currentUserId={authUser.id}
+            kycStatus={authUser.kyc_status}
+          />
+        )}
+        {activeProView === 'bids' && (
+          <LawyerBidsView
+            cases={cases}
+            userRole={authUser.role}
+            currentUserId={authUser.id}
+            onEnterVideoRoom={(c) => {
+              setActiveConsultationCaseId(c.id);
+              setActiveProView('video');
+            }}
+            onGoToRadar={() => setActiveProView('radar')}
+          />
+        )}
+        {activeProView === 'statutes' && <StatutoryRAGView />}
+        {activeProView === 'profile' && <ProviderProfilePanel user={authUser} />}
+        {activeProView === 'video' && hasUnlockedVideoRoom && activeConsultationCase && (
+          <VideoConsultationRoom
+            caseId={activeConsultationCase.id}
+            token={authToken}
+            currentUserName={authUser.full_name}
+            quote={activeConsultationQuote}
+            documents={activeConsultationCase.documents}
+            onEndCall={() => setActiveProView('bids')}
+            onCompleteEscrow={() => {}}
+            isEscrowReleased={activeConsultationCase.status === 'COMPLETED'}
+            canSignOff={false}
+          />
+        )}
+
+        <LegalInfoModal
+          topic={legalInfoTopic}
+          onClose={() => setLegalInfoTopic(null)}
+          onChangeTopic={(t) => setLegalInfoTopic(t)}
+        />
+
+        {reauthModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F1210]/70 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-reauth-title"
+          >
+            <div className="w-full max-w-sm rounded-2xl bg-[#F7F7F3] border border-stone-200 shadow-2xl p-6 text-[#111512]">
+              <h3 id="admin-reauth-title" className="font-display text-lg font-bold tracking-tight">
+                Confirm Administrator Action
+              </h3>
+              <p className="text-xs text-[#464D45] mt-1">
+                Your recent administrator confirmation window expired. Re-enter your password to complete this sensitive action.
+              </p>
+              {reauthError && (
+                <div className="mt-3 p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">
+                  {reauthError}
+                </div>
+              )}
+              <form
+                className="mt-4 space-y-3"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setReauthError(null);
+                  setReauthLoading(true);
+                  try {
+                    const res = await fetch('/api/auth/reauth', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ password: reauthPassword }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok || !data.success) {
+                      setReauthError(data.error?.message || 'Incorrect administrator password.');
+                      setReauthLoading(false);
+                      return;
+                    }
+                    if (data.session) setSessionMeta(data.session);
+                    lastRefreshAtRef.current = Date.now();
+                    setReauthModalOpen(false);
+                    setReauthPassword('');
+                    reauthResolverRef.current?.(true);
+                    reauthResolverRef.current = null;
+                  } catch {
+                    setReauthError('Network error confirming password.');
+                  } finally {
+                    setReauthLoading(false);
+                  }
+                }}
+              >
+                <input
+                  type="password"
+                  required
+                  autoFocus
+                  value={reauthPassword}
+                  onChange={(e) => setReauthPassword(e.target.value)}
+                  placeholder="Administrator password"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-stone-300 text-sm text-[#111512] focus:outline-none focus:border-[#111512]"
+                />
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReauthModalOpen(false);
+                      setReauthPassword('');
+                      reauthResolverRef.current?.(false);
+                      reauthResolverRef.current = null;
+                    }}
+                    className="px-4 py-2 rounded-xl border border-stone-300 text-xs font-semibold text-[#434A45] hover:bg-stone-100"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={reauthLoading}
+                    className="px-4 py-2 rounded-xl bg-[#C5F154] text-[#111512] font-bold text-xs hover:bg-[#d4f878] disabled:opacity-50"
+                  >
+                    {reauthLoading ? 'Verifying...' : 'Confirm & Continue'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ======================================================
+  // ======================================================
+  // 4. CITIZEN CLIENT WORKSPACE
+  // ======================================================
+  return (
+    <ClientWorkspace
+      user={authUser}
+      cases={cases}
+      casesError={casesError}
+      sessionKeepSignedIn={Boolean(sessionMeta?.keepSignedIn)}
+      onRefreshCases={fetchCases}
+      onLogout={handleLogout}
+    />
+  );
+}
+
+export default App;
