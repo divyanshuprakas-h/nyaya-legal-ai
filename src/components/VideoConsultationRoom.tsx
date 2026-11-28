@@ -209,7 +209,7 @@ export const VideoConsultationRoom: React.FC<VideoConsultationRoomProps> = ({
         <div className="flex items-center flex-wrap gap-2">
           <span className="font-display text-sm font-bold text-[#111512]">Consultation Room</span>
           <span className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold ${NYAYA_THEME.badgeVerified}`}>
-            Prototype: Local Video Preview + DB Chat
+            Text Consultation + Local Camera Preview (Live Video Disabled)
           </span>
         </div>
 
