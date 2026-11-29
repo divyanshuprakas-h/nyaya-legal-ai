@@ -23,12 +23,18 @@ import { ClientEmptyState, ConfirmDialog, NoticeBanner, StatusPill } from './Cli
 
 interface FindAdvocatePageProps {
   advocates: DirectoryAdvocate[];
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   onViewProfile: (advocateId: string) => void;
   onRequestConsultation: (advocate: DirectoryAdvocate) => void;
 }
 
 export const FindAdvocatePage: React.FC<FindAdvocatePageProps> = ({
   advocates,
+  loading = false,
+  error = null,
+  onRetry,
   onViewProfile,
   onRequestConsultation,
 }) => {
@@ -158,7 +164,36 @@ export const FindAdvocatePage: React.FC<FindAdvocatePageProps> = ({
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      {loading && advocates.length === 0 ? (
+        <ClientEmptyState
+          icon={<Search className="w-5 h-5" />}
+          title="Loading verified advocates"
+          description="Fetching Bar-verified advocate profiles from the NYAYA directory."
+        />
+      ) : error && advocates.length === 0 ? (
+        <ClientEmptyState
+          icon={<Search className="w-5 h-5" />}
+          title="Unable to load advocate directory"
+          description={error}
+          action={
+            onRetry ? (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="px-4 py-2 rounded-xl bg-[#ECECE5] text-xs font-semibold text-[#111512]"
+              >
+                Retry
+              </button>
+            ) : undefined
+          }
+        />
+      ) : advocates.length === 0 ? (
+        <ClientEmptyState
+          icon={<Search className="w-5 h-5" />}
+          title="No verified advocates available yet"
+          description="Verified advocate profiles will appear here once Bar Council enrollments are approved."
+        />
+      ) : filtered.length === 0 ? (
         <ClientEmptyState
           icon={<Search className="w-5 h-5" />}
           title="No advocates match these filters"

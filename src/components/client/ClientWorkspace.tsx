@@ -24,7 +24,6 @@ import {
   ClientNotification,
   ClientPageId,
   ConsultationItem,
-  DEMO_DIRECTORY_ADVOCATES,
   DirectoryAdvocate,
   DraftSaveStatus,
   InteractionMode,
@@ -138,7 +137,7 @@ const createEmptyDraft = (index = 1): ClientCaseDraft => ({
   caseNotes: '',
   piiRedacted: true,
   recipientMode: 'SELECTED',
-  selectedAdvocateIds: ['adv_dir_01'],
+  selectedAdvocateIds: [],
   transcript: [
     {
       id: `tr_${Date.now()}`,
@@ -163,14 +162,16 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
-  const [selectedAdvocateId, setSelectedAdvocateId] = useState<string>(DEMO_DIRECTORY_ADVOCATES[0].id);
+  const [selectedAdvocateId, setSelectedAdvocateId] = useState<string>('');
   const [roomCaseId, setRoomCaseId] = useState<string | null>(null);
 
   // Drafts & Documents (Private by default)
   const [drafts, setDrafts] = useState<ClientCaseDraft[]>(() => [createEmptyDraft(1)]);
   const [activeDraftId, setActiveDraftId] = useState<string>(() => '');
   const [documents, setDocuments] = useState<ClientDocumentItem[]>([]);
-  const [directoryAdvocates, setDirectoryAdvocates] = useState<DirectoryAdvocate[]>(DEMO_DIRECTORY_ADVOCATES);
+  const [directoryAdvocates, setDirectoryAdvocates] = useState<DirectoryAdvocate[]>([]);
+  const [advocatesLoading, setAdvocatesLoading] = useState<boolean>(true);
+  const [advocatesError, setAdvocatesError] = useState<string | null>(null);
   const [shortlistedQuoteIds, setShortlistedQuoteIds] = useState<string[]>([]);
   const [consultations, setConsultations] = useState<ConsultationItem[]>([]);
   const [notifications, setNotifications] = useState<ClientNotification[]>([]);
@@ -322,7 +323,7 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
 
         if (advRes.ok) {
           const advData = await advRes.json();
-          if (advData.success && Array.isArray(advData.advocates) && advData.advocates.length > 0) {
+          if (advData.success && Array.isArray(advData.advocates)) {
             const mapped: DirectoryAdvocate[] = advData.advocates.map((a: any) => ({
               ...a,
               portraitInitials: String(a.name || 'AD')
@@ -335,7 +336,14 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
               portraitBg: '#2C3E2D',
             }));
             setDirectoryAdvocates(mapped);
+            setAdvocatesError(null);
+          } else {
+            setDirectoryAdvocates([]);
+            setAdvocatesError('Unable to load verified advocates right now. Please try again.');
           }
+        } else {
+          setDirectoryAdvocates([]);
+          setAdvocatesError('Unable to load verified advocates right now. Please try again.');
         }
 
         if (docRes.ok) {
@@ -390,13 +398,55 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
             );
           }
         }
-      } catch {}
+      } catch {
+        if (!active) return;
+        setDirectoryAdvocates([]);
+        setAdvocatesError('Unable to load verified advocates right now. Please try again.');
+      } finally {
+        if (active) setAdvocatesLoading(false);
+      }
     }
     loadClientWorkspaceData();
     return () => {
       active = false;
     };
   }, []);
+
+  const reloadAdvocates = async () => {
+    setAdvocatesLoading(true);
+    setAdvocatesError(null);
+    try {
+      const advRes = await fetch('/api/advocates');
+      if (!advRes.ok) {
+        setDirectoryAdvocates([]);
+        setAdvocatesError('Unable to load verified advocates right now. Please try again.');
+        return;
+      }
+      const advData = await advRes.json();
+      if (advData.success && Array.isArray(advData.advocates)) {
+        const mapped: DirectoryAdvocate[] = advData.advocates.map((a: any) => ({
+          ...a,
+          portraitInitials: String(a.name || 'AD')
+            .replace(/^Adv\.\s*/i, '')
+            .split(' ')
+            .slice(0, 2)
+            .map((w: string) => w[0])
+            .join('')
+            .toUpperCase(),
+          portraitBg: '#2C3E2D',
+        }));
+        setDirectoryAdvocates(mapped);
+      } else {
+        setDirectoryAdvocates([]);
+        setAdvocatesError('Unable to load verified advocates right now. Please try again.');
+      }
+    } catch {
+      setDirectoryAdvocates([]);
+      setAdvocatesError('Unable to load verified advocates right now. Please try again.');
+    } finally {
+      setAdvocatesLoading(false);
+    }
+  };
 
   // Keep shared documents synced when backend cases load
   useEffect(() => {
@@ -1625,6 +1675,9 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
           {activePage === 'advocates' && (
             <FindAdvocatePage
               advocates={directoryAdvocates}
+              loading={advocatesLoading}
+              error={advocatesError}
+              onRetry={reloadAdvocates}
               onViewProfile={(id) => {
                 setSelectedAdvocateId(id);
                 setActivePage('advocate-profile');
@@ -1633,16 +1686,34 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
             />
           )}
 
-          {activePage === 'advocate-profile' && (
-            <AdvocateProfilePage
-              advocate={
-                directoryAdvocates.find((a) => a.id === selectedAdvocateId) ||
-                directoryAdvocates[0]
-              }
-              onBack={() => setActivePage('advocates')}
-              onRequestConsultation={handleRequestConsultation}
-            />
-          )}
+          {activePage === 'advocate-profile' && (() => {
+            const selectedAdvocate =
+              directoryAdvocates.find((a) => a.id === selectedAdvocateId) || directoryAdvocates[0];
+            if (!selectedAdvocate) {
+              return (
+                <div className="max-w-4xl mx-auto rounded-2xl bg-white border border-stone-200 p-8 text-center space-y-3">
+                  <p className="font-display text-lg font-bold text-[#111512]">Advocate profile unavailable</p>
+                  <p className="text-sm text-[#596058]">
+                    {advocatesError || 'No verified advocate profile is currently loaded.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActivePage('advocates')}
+                    className="px-4 py-2 rounded-xl bg-[#ECECE5] text-xs font-semibold text-[#111512]"
+                  >
+                    Back to directory
+                  </button>
+                </div>
+              );
+            }
+            return (
+              <AdvocateProfilePage
+                advocate={selectedAdvocate}
+                onBack={() => setActivePage('advocates')}
+                onRequestConsultation={handleRequestConsultation}
+              />
+            );
+          })()}
 
           {activePage === 'proposals' && (
             <ProposalsPage
