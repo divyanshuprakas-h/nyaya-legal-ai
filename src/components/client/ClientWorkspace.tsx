@@ -1020,10 +1020,20 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
   };
 
   const handleDeleteCase = async (caseId: string) => {
-    const res = await fetch(`/api/cases/${caseId}`, { method: 'DELETE' });
-    if (res.ok) {
-      await onRefreshCases();
-      setBanner({ tone: 'info', text: 'Case withdrawn and removed.' });
+    try {
+      const res = await fetch(`/api/cases/${caseId}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        await onRefreshCases();
+        setBanner({ tone: 'info', text: 'Case withdrawn and removed.' });
+      } else {
+        setBanner({
+          tone: 'error',
+          text: data?.error?.message || 'Unable to withdraw matter. Escrow locked cases cannot be deleted.',
+        });
+      }
+    } catch {
+      setBanner({ tone: 'error', text: 'Network error while attempting to withdraw case.' });
     }
   };
 

@@ -128,13 +128,22 @@ export const MyCasesPage: React.FC<MyCasesPageProps> = ({
                   <span>Open private room</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setConfirmTarget({ type: 'case', id: selectedSharedCase.id, title: selectedSharedCase.title })}
-                className="px-3.5 py-2 rounded-xl bg-white border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50"
-              >
-                Withdraw &amp; delete
-              </button>
+              {selectedSharedCase.status === 'COUNSEL_ASSIGNED' || selectedSharedCase.status === 'COMPLETED' ? (
+                <span
+                  title="Matters with active counsel assignment or escrow simulation cannot be deleted"
+                  className="px-3.5 py-2 rounded-xl bg-stone-100 border border-stone-200 text-stone-500 text-xs font-medium cursor-not-allowed inline-flex items-center gap-1"
+                >
+                  Escrow locked
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmTarget({ type: 'case', id: selectedSharedCase.id, title: selectedSharedCase.title })}
+                  className="px-3.5 py-2 rounded-xl bg-white border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50"
+                >
+                  Withdraw &amp; delete
+                </button>
+              )}
             </div>
           </div>
 
