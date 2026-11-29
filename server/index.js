@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { OAuth2Client } from 'google-auth-library';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import OpenAI from 'openai';
+import nodemailer from 'nodemailer';
 
 import { put as blobPut, get as blobGet, del as blobDel } from '@vercel/blob';
 import db, { generateId } from './db.js';
@@ -163,26 +164,55 @@ app.get('/api/health', async (_req, res) => {
   res.json({ status: 'ok', env: IS_PROD ? 'production' : 'development', uptimeSec: Math.round(process.uptime()) });
 });
 
-function isEmailConfigured() {
+function isResendConfigured() {
   return Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
+}
+
+function isGmailSmtpConfigured() {
+  return Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD);
+}
+
+function isEmailConfigured() {
+  return isResendConfigured() || isGmailSmtpConfigured();
 }
 
 async function sendTransactionalEmail({ to, subject, text }) {
   if (!isEmailConfigured()) return false;
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from: process.env.EMAIL_FROM,
-      to: [to],
+  if (isResendConfigured()) {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: process.env.EMAIL_FROM,
+        to: [to],
+        subject,
+        text,
+      }),
+    });
+    return res.ok;
+  }
+
+  try {
+    const transporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: process.env.GMAIL_USER,
+        pass: process.env.GMAIL_APP_PASSWORD,
+      },
+    });
+    await transporter.sendMail({
+      from: process.env.EMAIL_FROM || `NYAYA Legal <${process.env.GMAIL_USER}>`,
+      to,
       subject,
       text,
-    }),
-  });
-  return res.ok;
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 app.get('/api/ready', async (_req, res) => {
