@@ -94,7 +94,7 @@ export function useSpeechRecognition({
   onFinalTranscript,
   onTranscriptReady,
   onError,
-  silenceTimeoutMs = 4000,
+  silenceTimeoutMs = 1500,
   lang = 'en-IN',
   handsFreeMode = false,
 }: SpeechRecognitionProps = {}) {

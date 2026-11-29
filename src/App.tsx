@@ -64,7 +64,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   voiceRate: 1.0,
   voicePitch: 1.0,
   autoSpeakInChat: true,
-  silenceTimeoutSeconds: 3.5,
+  silenceTimeoutSeconds: 1.5,
 };
 
 export function App() {
@@ -436,7 +436,7 @@ export function App() {
     stopListening,
     commitSpeech,
   } = useSpeechRecognition({
-    silenceTimeoutMs: (settings.silenceTimeoutSeconds || 3.5) * 1000,
+    silenceTimeoutMs: (settings.silenceTimeoutSeconds || 1.5) * 1000,
     onFinalTranscript: (finalText) => {
       if (finalText.trim().length > 0) {
         stopListening();

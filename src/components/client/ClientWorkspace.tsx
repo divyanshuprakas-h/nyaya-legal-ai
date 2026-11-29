@@ -194,7 +194,7 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
   const [pendingVoiceText, setPendingVoiceText] = useState('');
   const [speechLang, setSpeechLang] = useState<SpeechLang>('en-IN');
   const [handsFreeMode, setHandsFreeMode] = useState(false);
-  const [silenceTimeoutMs, setSilenceTimeoutMs] = useState(4000);
+  const [silenceTimeoutMs, setSilenceTimeoutMs] = useState(1500);
   const [streamingAssistantText, setStreamingAssistantText] = useState('');
   const [ephemeralPausedReply, setEphemeralPausedReply] = useState<{
     prompt: string;

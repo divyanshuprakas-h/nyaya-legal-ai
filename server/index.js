@@ -215,6 +215,14 @@ async function sendTransactionalEmail({ to, subject, text }) {
   }
 }
 
+function isValidGeminiKey(key) {
+  return typeof key === 'string' && key.startsWith('AIzaSy') && key.length >= 35 && !key.includes('[SENSITIVE]');
+}
+
+function isValidOpenAIKey(key) {
+  return typeof key === 'string' && key.startsWith('sk-') && key.length >= 20 && !key.includes('[SENSITIVE]');
+}
+
 app.get('/api/ready', async (_req, res) => {
   try {
     await db.queryOne('SELECT 1 AS ok');
@@ -222,7 +230,8 @@ app.get('/api/ready', async (_req, res) => {
     const storageConfigured = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
     const emailConfigured = isEmailConfigured();
     const aiConfigured = Boolean(
-      dynamicConfig.geminiKey || process.env.GEMINI_API_KEY || dynamicConfig.openaiKey || process.env.OPENAI_API_KEY
+      isValidGeminiKey(dynamicConfig.geminiKey || process.env.GEMINI_API_KEY) ||
+      isValidOpenAIKey(dynamicConfig.openaiKey || process.env.OPENAI_API_KEY)
     );
 
     const status = IS_PROD && (isEphemeralVercelSqlite || (process.env.VERCEL && !storageConfigured)) ? 'not_ready' : 'ready';
@@ -3244,8 +3253,10 @@ app.post('/api/chat', authenticate, async (req, res) => {
     }
 
     // Never accept or trust API keys from the browser; use server configuration only
-    const activeGeminiKey = dynamicConfig.geminiKey || process.env.GEMINI_API_KEY;
-    const activeOpenAIKey = dynamicConfig.openaiKey || process.env.OPENAI_API_KEY;
+    const rawGeminiKey = dynamicConfig.geminiKey || process.env.GEMINI_API_KEY;
+    const rawOpenAIKey = dynamicConfig.openaiKey || process.env.OPENAI_API_KEY;
+    const activeGeminiKey = isValidGeminiKey(rawGeminiKey) ? rawGeminiKey : '';
+    const activeOpenAIKey = isValidOpenAIKey(rawOpenAIKey) ? rawOpenAIKey : '';
 
     const priorHistory = dedupePriorHistory(history, message);
     const activeDocuments = selectReferencedDocuments(message, documents, useDocuments);
@@ -3277,7 +3288,7 @@ app.post('/api/chat', authenticate, async (req, res) => {
     if (tryGeminiFirst && activeGeminiKey) {
       try {
         const genAI = new GoogleGenerativeAI(activeGeminiKey);
-        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-flash-latest', systemInstruction: systemPrompt });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-1.5-flash', systemInstruction: systemPrompt });
         const chat = model.startChat({
           history: priorHistory.slice(-16).map((h) => ({ role: h.role === 'user' ? 'user' : 'model', parts: [{ text: h.content }] })),
         });
@@ -3385,6 +3396,7 @@ app.post('/api/chat/stream', authenticate, chatLimiter, async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
   const abortController = new AbortController();
@@ -3399,8 +3411,10 @@ app.post('/api/chat/stream', authenticate, chatLimiter, async (req, res) => {
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
-  const activeGeminiKey = dynamicConfig.geminiKey || process.env.GEMINI_API_KEY;
-  const activeOpenAIKey = dynamicConfig.openaiKey || process.env.OPENAI_API_KEY;
+  const rawGeminiKey = dynamicConfig.geminiKey || process.env.GEMINI_API_KEY;
+  const rawOpenAIKey = dynamicConfig.openaiKey || process.env.OPENAI_API_KEY;
+  const activeGeminiKey = isValidGeminiKey(rawGeminiKey) ? rawGeminiKey : '';
+  const activeOpenAIKey = isValidOpenAIKey(rawOpenAIKey) ? rawOpenAIKey : '';
 
   const priorHistory = dedupePriorHistory(history, message);
   const activeDocuments = selectReferencedDocuments(message, documents, useDocuments);
@@ -3431,9 +3445,8 @@ app.post('/api/chat/stream', authenticate, chatLimiter, async (req, res) => {
   try {
     if (tryGemini && activeGeminiKey) {
       try {
-        sendEvent('meta', { provider: 'gemini', isFallback: false, externalProviderUsed: true });
         const genAI = new GoogleGenerativeAI(activeGeminiKey);
-        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-flash-latest', systemInstruction: systemPrompt });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-1.5-flash', systemInstruction: systemPrompt });
         const chat = model.startChat({
           history: priorHistory.slice(-16).map((h) => ({
             role: h.role === 'user' ? 'user' : 'model',
@@ -3441,13 +3454,20 @@ app.post('/api/chat/stream', authenticate, chatLimiter, async (req, res) => {
           })),
         });
         const streamRes = await chat.sendMessageStream(`${docContext ? docContext + '\n' : ''}${message}`);
+        let metaSent = false;
         for await (const chunk of streamRes.stream) {
           if (clientClosed) break;
+          if (!metaSent) {
+            sendEvent('meta', { provider: 'gemini', isFallback: false, externalProviderUsed: true });
+            metaSent = true;
+          }
           const text = chunk.text();
           if (text) sendEvent('chunk', { text });
         }
-        sendEvent('done', { provider: 'gemini', isFallback: false });
-        return res.end();
+        if (metaSent) {
+          sendEvent('done', { provider: 'gemini', isFallback: false });
+          return res.end();
+        }
       } catch (err) {
         providerFailed = true;
         if (clientClosed) return res.end();
@@ -3460,7 +3480,6 @@ app.post('/api/chat/stream', authenticate, chatLimiter, async (req, res) => {
 
     if ((tryOpenAI || (providerFailed && activeOpenAIKey)) && activeOpenAIKey) {
       try {
-        sendEvent('meta', { provider: 'openai', isFallback: false, externalProviderUsed: true });
         const openai = new OpenAI({ apiKey: activeOpenAIKey });
         const stream = await openai.chat.completions.create(
           {
@@ -3474,13 +3493,20 @@ app.post('/api/chat/stream', authenticate, chatLimiter, async (req, res) => {
           },
           { signal: abortController.signal }
         );
+        let metaSent = false;
         for await (const part of stream) {
           if (clientClosed) break;
+          if (!metaSent) {
+            sendEvent('meta', { provider: 'openai', isFallback: false, externalProviderUsed: true });
+            metaSent = true;
+          }
           const text = part.choices?.[0]?.delta?.content || '';
           if (text) sendEvent('chunk', { text });
         }
-        sendEvent('done', { provider: 'openai', isFallback: false });
-        return res.end();
+        if (metaSent) {
+          sendEvent('done', { provider: 'openai', isFallback: false });
+          return res.end();
+        }
       } catch (err) {
         providerFailed = true;
         if (clientClosed) return res.end();
@@ -3493,7 +3519,7 @@ app.post('/api/chat/stream', authenticate, chatLimiter, async (req, res) => {
 
     // Stream NYAYA local educational guide when no external provider key is configured or fallback is permitted
     const configuredExternally = Boolean(activeGeminiKey || activeOpenAIKey);
-    if (!allowLocalFallback) {
+    if (!allowLocalFallback && !configuredExternally) {
       sendEvent('error', {
         code: 'PROVIDER_NOT_CONFIGURED',
         message: 'No external AI provider key is configured on the server.',
@@ -3508,19 +3534,19 @@ app.post('/api/chat/stream', authenticate, chatLimiter, async (req, res) => {
     });
 
     const fullReply = generateNyayaLegalResponse(message, activeDocuments, {
-      externalProviderUnavailable: providerFailed || configuredExternally,
+      externalProviderUnavailable: providerFailed || !configuredExternally,
       hasUnselectedDocs: documents.length > 0 && activeDocuments.length === 0,
       history: priorHistory,
       caseSummary,
       attachedDocNames: resolvedDocNames,
     });
     const words = fullReply.split(/(\s+)/);
-    const batchSize = 4;
+    const batchSize = 10;
     for (let i = 0; i < words.length; i += batchSize) {
       if (clientClosed) break;
       const chunkText = words.slice(i, i + batchSize).join('');
       sendEvent('chunk', { text: chunkText });
-      await new Promise((r) => setTimeout(r, 18));
+      await new Promise((r) => setTimeout(r, 4));
     }
     sendEvent('done', { provider: 'nyaya-local-guide', isFallback: configuredExternally });
     return res.end();
@@ -3673,8 +3699,8 @@ app.post('/api/config', authenticate, requireRole('ADMIN'), requireAdminReauth, 
 
 app.get('/api/config', async (_req, res) => {
   return res.json({
-    hasGemini: !!(dynamicConfig.geminiKey || process.env.GEMINI_API_KEY),
-    hasOpenAI: !!(dynamicConfig.openaiKey || process.env.OPENAI_API_KEY),
+    hasGemini: isValidGeminiKey(dynamicConfig.geminiKey || process.env.GEMINI_API_KEY),
+    hasOpenAI: isValidOpenAIKey(dynamicConfig.openaiKey || process.env.OPENAI_API_KEY),
   });
 });
 
@@ -3704,8 +3730,10 @@ app.post('/api/transcribe', authenticate, chatLimiter, async (req, res) => {
     }
 
     const lang = req.body?.lang === 'hi-IN' ? 'hi-IN' : 'en-IN';
-    const activeGeminiKey = dynamicConfig.geminiKey || process.env.GEMINI_API_KEY;
-    const activeOpenAIKey = dynamicConfig.openaiKey || process.env.OPENAI_API_KEY;
+    const rawGeminiKey = dynamicConfig.geminiKey || process.env.GEMINI_API_KEY;
+    const rawOpenAIKey = dynamicConfig.openaiKey || process.env.OPENAI_API_KEY;
+    const activeGeminiKey = isValidGeminiKey(rawGeminiKey) ? rawGeminiKey : '';
+    const activeOpenAIKey = isValidOpenAIKey(rawOpenAIKey) ? rawOpenAIKey : '';
 
     if (activeOpenAIKey) {
       try {
@@ -3732,7 +3760,7 @@ app.post('/api/transcribe', authenticate, chatLimiter, async (req, res) => {
     if (activeGeminiKey) {
       try {
         const genAI = new GoogleGenerativeAI(activeGeminiKey);
-        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-flash-latest' });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-1.5-flash' });
         const result = await model.generateContent([
           {
             inlineData: {

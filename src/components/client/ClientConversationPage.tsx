@@ -899,6 +899,8 @@ export const ClientConversationPage: React.FC<ClientConversationPageProps> = ({
                     onChange={(e) => onChangeSilenceTimeout(Number(e.target.value))}
                     className="px-2 py-1 rounded-lg bg-[#141814] border border-white/15 text-xs text-white focus:outline-none focus:border-[#C5F154]"
                   >
+                    <option value={1500}>1.5s (Fast)</option>
+                    <option value={2000}>2s</option>
                     <option value={3000}>3s</option>
                     <option value={4000}>4s</option>
                     <option value={6000}>6s</option>
