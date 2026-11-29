@@ -289,10 +289,10 @@ const upload = multer({
 
 function maskPiiText(text = '') {
   return String(text)
-    .replace(/\b\d{4}\s?\d{4}\s?\d{4}\b/g, '[REDACTED-ID]')
-    .replace(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g, '[REDACTED-PHONE]')
+    .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '[REDACTED-ID]')
+    .replace(/(?:\+91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}\b/g, '[REDACTED-PHONE]')
     .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '[REDACTED-EMAIL]')
-    .replace(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/g, '[REDACTED-PAN]');
+    .replace(/\b[A-Za-z]{5}[0-9]{4}[A-Za-z]\b/g, '[REDACTED-PAN]');
 }
 
 async function recordAuditLog({ actorId, actorName, actorRole, action, targetType, targetId, reason }) {
