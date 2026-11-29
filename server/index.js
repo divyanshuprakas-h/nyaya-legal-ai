@@ -2417,7 +2417,6 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), async (r
       return { escrowId, caseId: targetCase.id };
     });
 
-    const result = await acceptTx();
     const updatedCase = await db.queryOne('SELECT * FROM cases WHERE id = ?', [result.caseId]);
     const hydratedCases = await hydrateCases([updatedCase], req.user);
 
