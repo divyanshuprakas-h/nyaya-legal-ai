@@ -326,7 +326,7 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <h2 className="text-xs font-bold text-[#111512] line-clamp-2">{c.title}</h2>
+                    <h2 className="text-xs font-bold text-[#111512] line-clamp-2 break-words [overflow-wrap:anywhere]">{c.title}</h2>
                     <div className="flex items-center gap-1 shrink-0">
                       {isItemAssigned ? (
                         <span className="text-[10px] px-1.5 py-0.5 rounded font-semibold bg-stone-200 text-stone-600">
@@ -349,7 +349,7 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                     </div>
                   </div>
 
-                  <p className="text-[11px] text-[#596058] line-clamp-2 mt-1.5 leading-relaxed">
+                  <p className="text-[11px] text-[#596058] line-clamp-2 mt-1.5 leading-relaxed break-words [overflow-wrap:anywhere]">
                     {c.summary}
                   </p>
 
@@ -419,7 +419,7 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                     </span>
                   )}
                 </div>
-                <h2 className="font-display text-lg font-bold text-[#111512]">{selectedCase.title}</h2>
+                <h2 className="font-display text-lg font-bold text-[#111512] break-words [overflow-wrap:anywhere]">{selectedCase.title}</h2>
               </div>
 
               {isSelectedProposalAccepted && (
@@ -438,7 +438,7 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
               <div className="text-[11px] text-[#596058] uppercase font-bold tracking-wider">
                 Privacy-Protected Factual Brief
               </div>
-              <p className="text-sm text-[#111512] leading-relaxed whitespace-pre-wrap">
+              <p className="text-sm text-[#111512] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                 {selectedCase.fullNarrative || selectedCase.summary}
               </p>
             </div>

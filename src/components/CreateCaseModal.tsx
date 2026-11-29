@@ -415,10 +415,10 @@ export const CreateCaseModal: React.FC<CreateCaseModalProps> = ({
                   <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-200">{urgency}</span>
                   {incidentDate && <span className="px-2 py-0.5 rounded bg-white/10 text-white/80">Date: {incidentDate}</span>}
                 </div>
-                <div className="text-sm font-bold text-white">{previewTitle}</div>
-                <p className="text-white/75 leading-relaxed whitespace-pre-wrap">{previewNarrative}</p>
+                <div className="text-sm font-bold text-white break-words [overflow-wrap:anywhere]">{previewTitle}</div>
+                <p className="text-white/75 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{previewNarrative}</p>
                 {attachedDocuments.length > 0 && (
-                  <div className="pt-2 border-t border-white/10 text-white/60">
+                  <div className="pt-2 border-t border-white/10 text-white/60 break-words [overflow-wrap:anywhere]">
                     Files included: {attachedDocuments.map((d) => d.name).join(', ')}
                   </div>
                 )}
