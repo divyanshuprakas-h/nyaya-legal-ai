@@ -733,7 +733,15 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
           }
 
           if (dataLines.length > 0) {
-            const payload = JSON.parse(dataLines.join('\n'));
+            let payload: any = null;
+            try {
+              payload = JSON.parse(dataLines.join('\n'));
+            } catch {
+              // Gracefully ignore malformed or fragmented SSE event payloads without crashing the stream
+              continue;
+            }
+            if (!payload) continue;
+
             if (eventName === 'meta') {
               setProviderInfo({
                 provider: payload.provider || 'nyaya-local-guide',
