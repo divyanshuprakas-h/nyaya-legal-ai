@@ -406,6 +406,7 @@ const PG_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
   CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family_id ON refresh_tokens(family_id);
   ALTER TABLE case_documents ADD COLUMN IF NOT EXISTS blob_url TEXT;
+  ALTER TABLE quotations ADD COLUMN IF NOT EXISTS is_shortlisted INTEGER NOT NULL DEFAULT 0;
 `;
 
 async function initSqliteSchema(sqlite) {
@@ -698,6 +699,7 @@ async function initSqliteSchema(sqlite) {
   ensureColumn('users', 'service_scope', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn('users', 'exclusions', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn('users', 'is_public_listed', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('quotations', 'is_shortlisted', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('users', 'admin_permissions', `TEXT NOT NULL DEFAULT '["ALL"]'`);
   ensureColumn('oauth_states', 'keep_signed_in', 'INTEGER NOT NULL DEFAULT 0');
   sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL;`);

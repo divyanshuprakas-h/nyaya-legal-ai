@@ -376,7 +376,7 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
                 advocateEnrollment: 'Verified',
                 advocateVerified: true,
                 preparationStatus: 'Ready',
-                roomStatus: c.status === 'CONFIRMED' ? 'Open' : 'Available 15m before',
+                roomStatus: c.status === 'CONFIRMED' ? 'Open' : c.status === 'CANCELLED' ? 'Closed' : 'Available 15m before',
                 sharedDocumentNames: [],
               }))
             );
@@ -860,6 +860,7 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
           throw new Error(data.error?.message || 'Upload or text extraction failed.');
         }
         const uploaded = data.documents[0];
+        uploadedFileCacheRef.current.delete(tempId);
         setDocuments((prev) =>
           prev.map((d) =>
             d.id === tempId
@@ -903,11 +904,15 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
 
   const handleRetryUpload = (docId: string) => {
     const cachedFile = uploadedFileCacheRef.current.get(docId);
+    setDocuments((prev) => prev.filter((d) => d.id !== docId));
     if (!cachedFile) {
-      setBanner({ tone: 'info', text: 'Select the file again via Add documents to retry upload.' });
+      setBanner({
+        tone: 'info',
+        text: 'The original file was not stored and is no longer in memory. Please select the file again via Add documents to upload.',
+      });
       return;
     }
-    setDocuments((prev) => prev.filter((d) => d.id !== docId));
+    uploadedFileCacheRef.current.delete(docId);
     handleUploadFiles([cachedFile]);
   };
 
@@ -1063,7 +1068,7 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
               advocateEnrollment: 'Verified',
               advocateVerified: true,
               preparationStatus: 'Ready',
-              roomStatus: c.status === 'CONFIRMED' ? 'Open' : 'Available 15m before',
+              roomStatus: c.status === 'CONFIRMED' ? 'Open' : c.status === 'CANCELLED' ? 'Closed' : 'Available 15m before',
               sharedDocumentNames: [],
             }))
           );
@@ -1076,6 +1081,108 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
       setActivePage('consultations');
     } catch {
       setBanner({ tone: 'error', text: 'Network error while requesting consultation.' });
+    }
+  };
+
+  useEffect(() => {
+    const serverShortlisted = cases.flatMap((c) =>
+      (c.quotes || []).filter((q: any) => q.isShortlisted).map((q: any) => q.id)
+    );
+    setShortlistedQuoteIds(serverShortlisted);
+  }, [cases]);
+
+  const reloadConsultations = async () => {
+    const conRes = await fetch('/api/consultations');
+    if (conRes.ok) {
+      const conData = await conRes.json();
+      if (conData.success && Array.isArray(conData.consultations)) {
+        setConsultations(
+          conData.consultations.map((c: any) => ({
+            ...c,
+            advocateEnrollment: 'Verified',
+            advocateVerified: true,
+            preparationStatus: 'Ready',
+            roomStatus: c.status === 'CONFIRMED' ? 'Open' : c.status === 'CANCELLED' ? 'Closed' : 'Available 15m before',
+            sharedDocumentNames: [],
+          }))
+        );
+      }
+    }
+  };
+
+  const handleRescheduleConsultation = async (id: string, dateIso: string, localTime: string) => {
+    try {
+      const res = await fetch(`/api/consultations/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'RESCHEDULED', dateIso, localTime }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setBanner({ tone: 'error', text: data?.error?.message || 'Unable to reschedule consultation.' });
+        return;
+      }
+      await reloadConsultations();
+      setBanner({ tone: 'success', text: `Consultation rescheduled to ${dateIso} (${localTime}).` });
+    } catch {
+      setBanner({ tone: 'error', text: 'Unable to reschedule consultation right now.' });
+    }
+  };
+
+  const handleCancelConsultation = async (id: string) => {
+    try {
+      const res = await fetch(`/api/consultations/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'CANCELLED' }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setBanner({ tone: 'error', text: data?.error?.message || 'Unable to cancel consultation.' });
+        return;
+      }
+      await reloadConsultations();
+      setBanner({ tone: 'info', text: 'Consultation cancelled.' });
+    } catch {
+      setBanner({ tone: 'error', text: 'Unable to cancel consultation right now.' });
+    }
+  };
+
+  const handleToggleShortlist = async (quoteId: string) => {
+    try {
+      const res = await fetch(`/api/quotes/${encodeURIComponent(quoteId)}/shortlist`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shortlisted: !shortlistedQuoteIds.includes(quoteId) }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setBanner({ tone: 'error', text: data?.error?.message || 'Unable to update shortlist.' });
+        return;
+      }
+      setShortlistedQuoteIds((prev) =>
+        data.isShortlisted ? (prev.includes(quoteId) ? prev : [...prev, quoteId]) : prev.filter((id) => id !== quoteId)
+      );
+      await onRefreshCases();
+    } catch {
+      setBanner({ tone: 'error', text: 'Unable to update shortlist right now.' });
+    }
+  };
+
+  const handleAskQuoteQuestion = async (quoteId: string, question: string) => {
+    try {
+      const res = await fetch(`/api/quotes/${encodeURIComponent(quoteId)}/question`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question }),
+      });
+      if (!res.ok) {
+        setBanner({ tone: 'error', text: 'Unable to send question to counsel.' });
+        return;
+      }
+      setBanner({ tone: 'success', text: 'Clarifying question sent to counsel.' });
+    } catch {
+      setBanner({ tone: 'error', text: 'Unable to send question to counsel right now.' });
     }
   };
 
@@ -1633,7 +1740,18 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
                 setActivePage('share-review');
               }}
               onDeleteCase={handleDeleteCase}
-              onDeleteDraft={(id) => setDrafts((prev) => prev.filter((d) => d.id !== id))}
+              onDeleteDraft={async (id) => {
+                try {
+                  const res = await fetch(`/api/client/drafts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+                  if (!res.ok) {
+                    setBanner({ tone: 'error', text: 'Unable to delete draft.' });
+                    return;
+                  }
+                  setDrafts((prev) => prev.filter((d) => d.id !== id));
+                } catch {
+                  setBanner({ tone: 'error', text: 'Unable to delete draft right now.' });
+                }
+              }}
               onNavigate={navigateTo}
             />
           )}
@@ -1719,13 +1837,9 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
             <ProposalsPage
               cases={cases}
               shortlistedIds={shortlistedQuoteIds}
-              onToggleShortlist={(qid) =>
-                setShortlistedQuoteIds((prev) =>
-                  prev.includes(qid) ? prev.filter((id) => id !== qid) : [...prev, qid]
-                )
-              }
+              onToggleShortlist={handleToggleShortlist}
               onAcceptQuote={handleAcceptQuote}
-              onAskQuestion={() => {}}
+              onAskQuestion={handleAskQuoteQuestion}
               onOpenRoom={(cid) => {
                 setRoomCaseId(cid);
                 setActivePage('room');
@@ -1741,16 +1855,8 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
                 setActivePage('room');
               }}
               onReviewDocuments={() => setActivePage('documents')}
-              onReschedule={(id, dateIso, localTime) =>
-                setConsultations((prev) =>
-                  prev.map((c) => (c.id === id ? { ...c, dateIso, localTime, status: 'RESCHEDULED' } : c))
-                )
-              }
-              onCancelConsultation={(id) =>
-                setConsultations((prev) =>
-                  prev.map((c) => (c.id === id ? { ...c, status: 'CANCELLED', roomStatus: 'Closed' } : c))
-                )
-              }
+              onReschedule={handleRescheduleConsultation}
+              onCancelConsultation={handleCancelConsultation}
             />
           )}
 
@@ -1774,12 +1880,21 @@ export const ClientWorkspace: React.FC<ClientWorkspaceProps> = ({
               notifications={notifications}
               prefs={notifPrefs}
               onTogglePref={(k) => setNotifPrefs((p) => ({ ...p, [k]: !p[k] }))}
-              onMarkRead={(id) =>
-                setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)))
-              }
-              onMarkAllRead={() =>
-                setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
-              }
+              onMarkRead={async (id) => {
+                const res = await fetch(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }).catch(() => null);
+                if (res?.ok) {
+                  setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+                }
+              }}
+              onMarkAllRead={async () => {
+                const unread = notifications.filter((n) => !n.read);
+                await Promise.all(
+                  unread.map((n) =>
+                    fetch(`/api/notifications/${encodeURIComponent(n.id)}/read`, { method: 'PATCH' }).catch(() => null)
+                  )
+                );
+                setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+              }}
             />
           )}
 

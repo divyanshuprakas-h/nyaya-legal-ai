@@ -416,6 +416,7 @@ async function hydrateCases(caseRows, viewerUser = null) {
           : 'Court appearance fees and third-party filing charges excluded unless specified.'),
       coverNote: q.cover_note,
       status: q.status,
+      isShortlisted: Boolean(q.is_shortlisted),
       isVerified: (q.user_kyc_status || 'PENDING') === 'VERIFIED',
       isDemo: Boolean(q.is_demo),
       createdAt: q.created_at,
@@ -2313,6 +2314,54 @@ app.post('/api/cases/:id/quotes', authenticate, requireRole('ADVOCATE', 'STUDENT
   }
 });
 
+// Client toggles shortlist state on a proposal
+app.patch('/api/quotes/:id/shortlist', authenticate, requireRole('CLIENT'), async (req, res) => {
+  try {
+    const quote = await db.queryOne('SELECT id, case_id, is_shortlisted FROM quotations WHERE id = ?', [req.params.id]);
+    if (!quote) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Proposal not found.' } });
+    }
+    const targetCase = await db.queryOne('SELECT id, client_id FROM cases WHERE id = ?', [quote.case_id]);
+    if (!targetCase || targetCase.client_id !== req.user.id) {
+      return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You do not own this case.' } });
+    }
+    const nextVal = typeof req.body?.shortlisted === 'boolean'
+      ? (req.body.shortlisted ? 1 : 0)
+      : (quote.is_shortlisted ? 0 : 1);
+    await db.execute('UPDATE quotations SET is_shortlisted = ? WHERE id = ?', [nextVal, quote.id]);
+    return res.json({ success: true, isShortlisted: Boolean(nextVal) });
+  } catch {
+    return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to update shortlist state.' } });
+  }
+});
+
+// Client sends a clarifying question on a proposal
+app.post('/api/quotes/:id/question', authenticate, requireRole('CLIENT'), async (req, res) => {
+  try {
+    const question = String(req.body?.question || '').trim();
+    if (!question || question.length > 500) {
+      return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Question must be between 1 and 500 characters.' } });
+    }
+    const quote = await db.queryOne('SELECT id, case_id, counsel_id FROM quotations WHERE id = ?', [req.params.id]);
+    if (!quote) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Proposal not found.' } });
+    }
+    const targetCase = await db.queryOne('SELECT id, client_id, title FROM cases WHERE id = ?', [quote.case_id]);
+    if (!targetCase || targetCase.client_id !== req.user.id) {
+      return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You do not own this case.' } });
+    }
+    await createNotification(
+      quote.counsel_id,
+      'proposal',
+      `Client question on "${targetCase.title}"`,
+      question
+    );
+    return res.json({ success: true });
+  } catch {
+    return res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Unable to send clarifying question.' } });
+  }
+});
+
 // Client accepts proposal -> Atomic Transaction Locks Case + Logs Demo Escrow + Unlocks Consultation Room
 app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), async (req, res) => {
   try {
@@ -2368,6 +2417,7 @@ app.post('/api/quotes/:id/accept', authenticate, requireRole('CLIENT'), async (r
       return { escrowId, caseId: targetCase.id };
     });
 
+    const result = await acceptTx();
     const updatedCase = await db.queryOne('SELECT * FROM cases WHERE id = ?', [result.caseId]);
     const hydratedCases = await hydrateCases([updatedCase], req.user);
 
@@ -2443,7 +2493,7 @@ app.get('/api/cases/:id/room', authenticate, async (req, res) => {
 
   return res.json({
     success: true,
-    case: await hydrateCases([authCheck.targetCase], req.user)[0],
+    case: (await hydrateCases([authCheck.targetCase], req.user))[0],
     messages: msgs,
   });
 });
@@ -2960,17 +3010,26 @@ app.post('/api/upload', authenticate, async (req, res) => {
         const originalName = file.originalname;
         const mime = file.mimetype;
 
-        if (mime === 'application/pdf' || originalName.toLowerCase().endsWith('.pdf')) {
-          const parsed = await pdfParse(file.buffer);
-          extractedText = parsed.text || '';
-        } else if (
-          mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-          originalName.toLowerCase().endsWith('.docx')
-        ) {
-          const result = await mammoth.extractRawText({ buffer: file.buffer });
-          extractedText = result.value || '';
-        } else {
-          extractedText = file.buffer.toString('utf-8');
+        try {
+          if (mime === 'application/pdf' || originalName.toLowerCase().endsWith('.pdf')) {
+            const parsed = await pdfParse(file.buffer);
+            extractedText = parsed.text || '';
+          } else if (
+            mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+            originalName.toLowerCase().endsWith('.docx')
+          ) {
+            const result = await mammoth.extractRawText({ buffer: file.buffer });
+            extractedText = result.value || '';
+          } else {
+            extractedText = file.buffer.toString('utf-8');
+          }
+        } catch (extractErr) {
+          logEvent('warn', 'UPLOAD_TEXT_EXTRACTION_FALLBACK', {
+            stage: 'extract',
+            mime,
+            message: extractErr?.message,
+          });
+          extractedText = `[Uploaded file "${originalName}" could not have text extracted automatically. You can still download the file or enter key dates and facts manually.]`;
         }
 
         if (!extractedText.trim()) {
@@ -2984,32 +3043,57 @@ app.post('/api/upload', authenticate, async (req, res) => {
         let blobUrl = null;
 
         if (process.env.BLOB_READ_WRITE_TOKEN) {
-          const safeName = originalName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
-          const uploaded = await blobPut(`nyaya-docs/${userId}/${docId}-${safeName}`, file.buffer, {
-            access: 'private',
-            contentType: mime || 'application/octet-stream',
-            addRandomSuffix: true,
-          });
-          blobUrl = uploaded.url;
+          try {
+            const safeName = originalName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
+            const uploaded = await blobPut(`nyaya-docs/${userId}/${docId}-${safeName}`, file.buffer, {
+              access: 'private',
+              contentType: mime || 'application/octet-stream',
+              addRandomSuffix: true,
+            });
+            blobUrl = uploaded.url;
+          } catch (storageErr) {
+            logEvent('error', 'UPLOAD_STORAGE_ERROR', { stage: 'storage', message: storageErr?.message });
+            return res.status(502).json({
+              success: false,
+              error: {
+                code: 'STORAGE_ERROR',
+                message: 'Failed to store document in private storage. Please select the file again and retry.',
+              },
+            });
+          }
         }
 
-        await db.execute(`
-          INSERT INTO case_documents (id, case_id, user_id, name, size, mime_type, extracted_text, word_count, risk_score, estimated_complexity, limitation_guidance, statutory_citations, flags, preview_snippet, is_shared, blob_url)
-          VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-        `, [docId,
-          userId,
-          originalName,
-          file.size,
-          mime,
-          extractedText,
-          analysis.wordCount,
-          analysis.riskScore,
-          analysis.estimatedComplexity,
-          analysis.limitationGuidance,
-          JSON.stringify(analysis.statutoryCitations),
-          JSON.stringify(analysis.flags),
-          analysis.previewSnippet,
-          blobUrl]);
+        try {
+          await db.execute(`
+            INSERT INTO case_documents (id, case_id, user_id, name, size, mime_type, extracted_text, word_count, risk_score, estimated_complexity, limitation_guidance, statutory_citations, flags, preview_snippet, is_shared, blob_url)
+            VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+          `, [docId,
+            userId,
+            originalName,
+            file.size,
+            mime,
+            extractedText,
+            analysis.wordCount,
+            analysis.riskScore,
+            analysis.estimatedComplexity,
+            analysis.limitationGuidance,
+            JSON.stringify(analysis.statutoryCitations),
+            JSON.stringify(analysis.flags),
+            analysis.previewSnippet,
+            blobUrl]);
+        } catch (dbErr) {
+          if (blobUrl) {
+            await blobDel(blobUrl).catch(() => {});
+          }
+          logEvent('error', 'UPLOAD_DB_ERROR', { stage: 'database', message: dbErr?.message });
+          return res.status(500).json({
+            success: false,
+            error: {
+              code: 'DATABASE_ERROR',
+              message: 'Failed to save document record. Please retry.',
+            },
+          });
+        }
 
         processedDocs.push({
           id: docId,
