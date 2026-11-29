@@ -3154,7 +3154,7 @@ app.post('/api/chat', authenticate, async (req, res) => {
     if (tryGeminiFirst && activeGeminiKey) {
       try {
         const genAI = new GoogleGenerativeAI(activeGeminiKey);
-        const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash', systemInstruction: systemPrompt });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-2.5-flash', systemInstruction: systemPrompt });
         const chat = model.startChat({
           history: priorHistory.slice(-16).map((h) => ({ role: h.role === 'user' ? 'user' : 'model', parts: [{ text: h.content }] })),
         });
@@ -3310,7 +3310,7 @@ app.post('/api/chat/stream', authenticate, chatLimiter, async (req, res) => {
       try {
         sendEvent('meta', { provider: 'gemini', isFallback: false, externalProviderUsed: true });
         const genAI = new GoogleGenerativeAI(activeGeminiKey);
-        const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash', systemInstruction: systemPrompt });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-2.5-flash', systemInstruction: systemPrompt });
         const chat = model.startChat({
           history: priorHistory.slice(-16).map((h) => ({
             role: h.role === 'user' ? 'user' : 'model',
@@ -3609,7 +3609,7 @@ app.post('/api/transcribe', authenticate, chatLimiter, async (req, res) => {
     if (activeGeminiKey) {
       try {
         const genAI = new GoogleGenerativeAI(activeGeminiKey);
-        const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-2.5-flash' });
         const result = await model.generateContent([
           {
             inlineData: {
