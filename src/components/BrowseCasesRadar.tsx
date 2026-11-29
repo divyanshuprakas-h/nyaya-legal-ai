@@ -671,7 +671,14 @@ export const BrowseCasesRadar: React.FC<BrowseCasesRadarProps> = ({
                         <div className="space-y-2">
                           <select
                             aria-label="Choose advocate scope preset"
-                            onChange={(e) => e.target.value && setScopeOfWork(e.target.value)}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (!val) return;
+                              setScopeOfWork(val);
+                              if (!exclusions || exclusions.includes('Court vakalatnama/appearance charges')) {
+                                setExclusions('Court vakalatnama/appearance charges and third-party filing fees excluded unless agreed separately.');
+                              }
+                            }}
                             value={ADVOCATE_SCOPES.includes(scopeOfWork as any) ? scopeOfWork : ''}
                             className={NYAYA_THEME.input}
                           >
