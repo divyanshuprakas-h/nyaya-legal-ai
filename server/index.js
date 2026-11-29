@@ -129,7 +129,7 @@ app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
   res.setHeader(
     'Content-Security-Policy',
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-ancestors 'none';"
@@ -2580,9 +2580,18 @@ app.get('/api/admin/overview', authenticate, requireRole('ADMIN'), async (req, r
       'SELECT id, full_name, role, credential_id, institution, experience_years, kyc_status, rejection_reason, is_disabled, is_demo, created_at FROM users ORDER BY created_at DESC'
     );
     const escrows = (await db.queryAll('SELECT * FROM escrow_transactions ORDER BY created_at DESC')).map(formatEscrowRow);
-    const auditLogs = await db.queryAll(
-      'SELECT id, actor_id as actorId, actor_name as actorName, actor_role as actorRole, action, target_type as targetType, target_id as targetId, reason, created_at as createdAt FROM audit_logs ORDER BY created_at DESC LIMIT 100'
-    );
+    const rawAuditLogs = await db.queryAll('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 100');
+    const auditLogs = rawAuditLogs.map((log) => ({
+      id: log.id,
+      actorId: log.actor_id || log.actorid || log.actorId,
+      actorName: log.actor_name || log.actorname || log.actorName || 'System',
+      actorRole: log.actor_role || log.actorrole || log.actorRole || 'ADMIN',
+      action: log.action,
+      targetType: log.target_type || log.targettype || log.targetType,
+      targetId: log.target_id || log.targetid || log.targetId,
+      reason: log.reason,
+      createdAt: log.created_at || log.createdat || log.createdAt,
+    }));
 
     return res.json({
       success: true,
@@ -3268,7 +3277,7 @@ app.post('/api/chat', authenticate, async (req, res) => {
     if (tryGeminiFirst && activeGeminiKey) {
       try {
         const genAI = new GoogleGenerativeAI(activeGeminiKey);
-        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-1.5-flash', systemInstruction: systemPrompt });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-flash-latest', systemInstruction: systemPrompt });
         const chat = model.startChat({
           history: priorHistory.slice(-16).map((h) => ({ role: h.role === 'user' ? 'user' : 'model', parts: [{ text: h.content }] })),
         });
@@ -3424,7 +3433,7 @@ app.post('/api/chat/stream', authenticate, chatLimiter, async (req, res) => {
       try {
         sendEvent('meta', { provider: 'gemini', isFallback: false, externalProviderUsed: true });
         const genAI = new GoogleGenerativeAI(activeGeminiKey);
-        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-1.5-flash', systemInstruction: systemPrompt });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-flash-latest', systemInstruction: systemPrompt });
         const chat = model.startChat({
           history: priorHistory.slice(-16).map((h) => ({
             role: h.role === 'user' ? 'user' : 'model',
@@ -3723,7 +3732,7 @@ app.post('/api/transcribe', authenticate, chatLimiter, async (req, res) => {
     if (activeGeminiKey) {
       try {
         const genAI = new GoogleGenerativeAI(activeGeminiKey);
-        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-1.5-flash' });
+        const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-flash-latest' });
         const result = await model.generateContent([
           {
             inlineData: {
